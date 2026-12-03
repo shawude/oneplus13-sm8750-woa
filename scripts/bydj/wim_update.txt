@@ -1,0 +1,3 @@
+add "C:\Users\30807\.gemini\antigravity\scratch\oneplus13-woa\downloads\bydj-inspect\settings_patched.json" "/Program Files/StartAllBack/settings.json"
+add "C:\Users\30807\.gemini\antigravity\scratch\oneplus13-woa\downloads\bydj-inspect\open_taskmgr_perf.ps1" "/Windows/System32/open_taskmgr_perf.ps1"
+add "C:\Users\30807\.gemini\antigravity\scratch\oneplus13-woa\downloads\bydj-inspect\StartUp_patched.cmd" "/Program Files/StartAllBack/StartUp.cmd"
