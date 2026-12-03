@@ -2,18 +2,30 @@
 
 > 本文档与配套补丁/脚本由 AI 辅助整理与验证。
 
-在 **OnePlus 13（国行 PJZ110 / `dodge` / 骁龙 8 至尊版 SM8750 / Pakala / Android 17）** 上基于 [Project-Silicium/Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) 实现**不破坏 `/data` 用户数据**、原生 **8 核 Oryon 全开** 稳定引导 **Windows 11 ARM64** 的完整补丁、ACPI 表、脚本与引导镜像。
+在 **OnePlus 13（国行 PJZ110 / `dodge` / 骁龙 8 至尊版 SM8750 / Pakala / Android 17）** 上基于 [Project-Silicium/Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) 实现**不破坏 `/data` 用户数据**、原生 **8 核 Oryon 全开**、**外接供电 USB OTG 键鼠可用** 的 **Windows 11 ARM64** 引导补丁、ACPI 表、工具脚本与历史演进镜像。
 
-## 核心修复要点
+## 目录结构
 
-1. **修复无 SD 卡槽导致的 `SdccDxe` 卡死重启**：在 `PlatformBootManager.c` 中移除 `gSdCardInitGuid` 触发并在 `DXE.inc` / `APRIORI.inc` 禁用 `SdccDxe`。
-2. **完整封堵实机 Android 17 保留内存区（`MemoryMapLib.c`）**：封堵 `gunyah_hyp_region1@bd930000` (`0xBD930000..0xBE360000`) 与 `0xD4E00000..0xE3800000` 等空洞，根治 `WHEA_UNCORRECTABLE_ERROR (0x124)`。
-3. **KEP 补丁与 8 核 Oryon SMP**：关闭 `HAS_GIC_V3_WITHOUT_IRM_FLAG_SUPPORT_ERRATA = 0`，开启 `ACTLR_EL1` / `AMCNTENSET0_EL0` 补丁。
-4. **手写 SM8750 最小 ACPI 表**：8 核 6+2 Oryon MPIDR + `USB0 (PNP0D10 @ 0x0A600000, IRQ 0xA5)`。
+- `images/`：各阶段里程碑可用镜像（最新推荐：`images/Mu-dodge-WOA-v35-usb-host.img`）。
+- `images/archive/`：全过程开发与硬件探测历史镜像（`RELEASE` / `DEBUG` / `v3-v17` / `v22-v34` 等）。
+- `patches/mu-silicium-dodge-woa.patch`：基于 `Mu-Silicium` 的完整源码补丁（含 8 核、内存封堵、纱雾 Logo 与 DWC3 Host 强切修复）。
+- `acpi/dodge/`：手写生成的 SM8750 最小 ACPI 表（`DSDT.aml`、`APIC.aml`、`FACP.aml`、`GTDT.aml`、`AcpiTables.inf`）。
+- `scripts/`：
+  - `gen_sm8750_acpi.py`：SM8750 8 核 Oryon（6+2 簇）+ `USB0 (PNP0D10 @ 0x0A600000, IRQ 0xA5)` ACPI 表生成脚本。
+  - `mk_fat32_4k.py` / `mk_winpe_img.sh` / `tune_bcd.bat`：制作 4K 扇区 1024 MB FAT32 WinPE 分区镜像（刷入闲置 `hybridswap`，不动 `/data`）。
+  - `bydj/`：BYDJ PE V3.0.3 任务管理器自动打开「性能 -> 8 核逻辑处理器」并居中 `1383x870` 窗口的注入脚本与无 BOM 配置。
 
-## 触控硬件调研结论 (v22-v34)
+## 已验证功能状态
 
-- OnePlus 13 触控芯片为 Synaptics S3910 (`synaptics_tcm`)，挂载于 QUP1 SE4 (`0x00A90000`，GPIO 48-51，RST 161，IRQ 162)。
-- 实机探测证实两项底层限制：
-  1. `GENI_IF_DISABLE_RO (0x64) = 0x1` (`FIFO_IF_DISABLE=1`)，QUP1 SE4 仅开放 GPI/GSI DMA；
-  2. UEFI 下直接操作触控 PMIC 供电 (`vreg_l4b_1p8` / `pm8550vs_j GPIO 3`) 会触发 SPMI XPU 外部中止 (`FAR 0x0C58A008`)，导致 S3910 断电无响应。
+- [x] **8 核 Oryon 全开**：`Snapdragon (TM) 8 Elite @ 4.32 GHz`，8 逻辑处理器全部在线，无 `0x124` WHEA 蓝屏。
+- [x] **完整图形化 Windows 11 桌面**：实测 BYDJ PE V3.0.3 (Win11 24H2 `26100.1742` ARM64) 横屏桌面与任务栏完美渲染，15.1 GB 内存识别正常。
+- [x] **USB OTG 外接键鼠（已修复，v35）**：在 UEFI BDS 与 EBS 阶段清除 `QSCRATCH_HS_PHY_CTRL (0x0A6F8810)` 的 Device 模式强制位、将 `DWC3_GCTL[13:12]` 切为 Host 模式并唤醒 USB2/USB3 PHY，配合 `DSDT.aml` 标准 `PNP0D10` 设备，搭配**带独立供电的 Type-C 扩展坞**可由 Windows 原生 `USBXHCI.sys` 直接驱动外接鼠标与键盘。
+- [ ] **内置触控屏（Synaptics S3910）**：受限于 QUP1 SE4 `FIFO_IF_DISABLE=1` (GPI-only) 与 UEFI 下 SPMI XPU 供电访问保护 (`FAR 0x0C58A008`)，目前暂不可用，可通过外接供电 OTG 键鼠完整操作。
+
+## 快速启动（临时引导，不修改 boot 与 userdata）
+
+```powershell
+fastboot boot images/Mu-dodge-WOA-v35-usb-host.img
+```
+
+引导完成后拔掉连接电脑的数据线，插上**带独立供电的 Type-C 扩展坞 + 鼠标/键盘**，在 UEFI 菜单选中 Windows 启动项即可进入可交互的 Windows 11 ARM64 桌面。
