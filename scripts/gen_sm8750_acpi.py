@@ -1,7 +1,7 @@
 import os
 import struct
 
-REPO = r"C:\Users\30807\.gemini\antigravity\scratch\oneplus13-woa\Mu-Silicium"
+REPO = r"D:\op13-woa\Mu-Silicium"
 OUT_DIR = os.path.join(REPO, "Silicium-ACPI", "Platforms", "OnePlus", "dodge")
 KAILUA_DSDT = os.path.join(REPO, "Silicium-ACPI", "Silicon", "Qualcomm", "Kailua", "DSDT_Minimal.aml")
 
@@ -61,12 +61,37 @@ def build_usb0_xhci_aml() -> bytes:
     return b"\x5b\x82" + aml_pkg_length(len(dev_body)) + dev_body
 
 
-# 1. DSDT.aml (based on Kailua DSDT_Minimal.aml with 8x ACPI0007 CPUs UID 0..7 + SM8750 USB0 xHCI)
+def build_tpl0_touch_aml() -> bytes:
+    """Build AML Device (TPL0) for OnePlus 13 Synaptics S3910 (OP13T001) using TLMM bit-bang SPI."""
+    # Name (_HID, "OP13T001")
+    hid = b"\x08_HID\x0dOP13T001\x00"
+    # Name (_UID, Zero)
+    uid = b"\x08_UID\x00"
+    # Method (_STA, 0, NotSerialized) { Return (0x0F) }
+    sta = b"\x14\x09_STA\x00\xa4\x0a\x0f"
+    # ResourceTemplate for _CRS:
+    #   Memory32Fixed (ReadWrite, 0x0F130000, 0x00004000) -- TLMM GPIO 48..51 (MISO/MOSI/SCLK/CS)
+    #   Memory32Fixed (ReadWrite, 0x0F1A1000, 0x00001000) -- TLMM GPIO 161 (RST)
+    #   Memory32Fixed (ReadWrite, 0x0F1A2000, 0x00001000) -- TLMM GPIO 162 (IRQ)
+    #   EndTag
+    mem_spi = struct.pack("<BHBII", 0x86, 9, 0x01, 0x0F130000, 0x00004000)
+    mem_rst = struct.pack("<BHBII", 0x86, 9, 0x01, 0x0F1A1000, 0x00001000)
+    mem_irq = struct.pack("<BHBII", 0x86, 9, 0x01, 0x0F1A2000, 0x00001000)
+    end_tag = b"\x79\x00"
+    res_bytes = mem_spi + mem_rst + mem_irq + end_tag
+    buf_payload = bytes([0x0A, len(res_bytes)]) + res_bytes
+    crs = b"\x08_CRS\x11" + aml_pkg_length(len(buf_payload)) + buf_payload
+
+    dev_body = b"TPL0" + hid + uid + sta + crs
+    return b"\x5b\x82" + aml_pkg_length(len(dev_body)) + dev_body
+
+
+# 1. DSDT.aml (based on Kailua DSDT_Minimal.aml with 8x ACPI0007 CPUs + USB0 + TPL0)
 with open(KAILUA_DSDT, "rb") as f:
     kailua_dsdt = f.read()
 # Kailua DSDT_Minimal has 36-byte header + Scope(\_SB_) starting at offset 36: 10 4d 13 5c 5f 53 42 5f ...
 assert kailua_dsdt[36] == 0x10 and kailua_dsdt[39:44] == b"\\_SB_", "Unexpected Kailua DSDT layout"
-sb_children = kailua_dsdt[44:] + build_usb0_xhci_aml()
+sb_children = kailua_dsdt[44:] + build_usb0_xhci_aml() + build_tpl0_touch_aml()
 sb_payload = b"\\_SB_" + sb_children
 scope_sb = b"\x10" + aml_pkg_length(len(sb_payload)) + sb_payload
 dsdt = make_header(b"DSDT", 36 + len(scope_sb), 2) + scope_sb
