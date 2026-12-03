@@ -1,6 +1,6 @@
 import struct
 
-IMG = r"C:\Users\30807\.gemini\antigravity\scratch\oneplus13-woa\winpe_hybridswap.img"
+IMG = r"D:\op13-woa\winpe_hybridswap.img"
 
 # 1024 MiB = 262144 sectors of 4096 bytes
 BPS = 4096

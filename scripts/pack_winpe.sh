@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
-IMG=/mnt/c/Users/30807/.gemini/antigravity/scratch/oneplus13-woa/winpe_hybridswap.img
-SRC=/mnt/c/Users/30807/.gemini/antigravity/scratch/oneplus13-woa/winpe-esp
+IMG=/mnt/d/op13-woa/winpe_hybridswap.img
+SRC=/mnt/d/op13-woa/winpe-esp
 MNT=/tmp/winpe_mnt
 mkdir -p "$MNT"
 LOOP=$(losetup -b 4096 -f --show "$IMG")
