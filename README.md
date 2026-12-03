@@ -8,6 +8,8 @@
 
 - `images/`：各阶段里程碑可用镜像（最新推荐：`images/Mu-dodge-WOA-v35-usb-host.img`）。
 - `images/archive/`：全过程开发与硬件探测历史镜像（`RELEASE` / `DEBUG` / `v3-v17` / `v22-v34` 等）。
+- `src/Mu-Silicium/`：本次修改的全部 10 个 Mu-Silicium 明文源码与启动 Logo 文件，便于直接在线浏览。
+- `winpe-esp-template/`：已调优 BCD 的 WinPE ARM64 引导框架模板（不含 `sources/boot.wim`，放入任意 ARM64 `boot.wim` 即可打包启动）。
 - `patches/mu-silicium-dodge-woa.patch`：基于 `Mu-Silicium` 的完整源码补丁（含 8 核、内存封堵、纱雾 Logo 与 DWC3 Host 强切修复）。
 - `acpi/dodge/`：手写生成的 SM8750 最小 ACPI 表（`DSDT.aml`、`APIC.aml`、`FACP.aml`、`GTDT.aml`、`AcpiTables.inf`）。
 - `scripts/`：
