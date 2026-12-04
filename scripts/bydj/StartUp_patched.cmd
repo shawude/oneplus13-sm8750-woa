@@ -1,5 +1,7 @@
 @echo off
 
+if exist "X:\Op13Touch\Op13TouchInstall.cmd" start /b "" cmd.exe /c "X:\Op13Touch\Op13TouchInstall.cmd"
+
 for /f "delims=" %%a in ('whoami ^| find /i "system"') do set is_system=%%a
 
 if not "%is_system%"=="" ( 

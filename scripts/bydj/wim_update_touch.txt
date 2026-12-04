@@ -1,0 +1,7 @@
+add "D:\op13-woa\downloads\bydj-inspect\settings_patched.json" "/Program Files/StartAllBack/settings.json"
+add "D:\op13-woa\downloads\bydj-inspect\open_taskmgr_perf.ps1" "/Windows/System32/open_taskmgr_perf.ps1"
+add "D:\op13-woa\downloads\bydj-inspect\StartUp_patched.cmd" "/Program Files/StartAllBack/StartUp.cmd"
+add "D:\op13-woa\downloads\bydj-inspect\Op13TouchInstall.cmd" "/Op13Touch/Op13TouchInstall.cmd"
+add "D:\op13-woa\Op13SynaTouch\build-arm64\NxSynaTouch.sys" "/Op13Touch/NxSynaTouch.sys"
+add "D:\op13-woa\Op13SynaTouch\build-arm64\NxSynaTouch.inf" "/Op13Touch/NxSynaTouch.inf"
+add "D:\op13-woa\Op13SynaTouch\build-arm64\Op13TouchTest.cer" "/Op13Touch/Op13TouchTest.cer"
