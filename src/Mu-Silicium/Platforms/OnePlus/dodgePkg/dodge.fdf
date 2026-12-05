@@ -105,6 +105,11 @@ READ_LOCK_STATUS   = TRUE
     SECTION UI = "DeviceTreeBlob"
   }
 
+  # UEFI UI App & Shell
+  INF MdeModulePkg/Universal/DisplayEngineDxe/DisplayEngineDxe.inf
+  INF MdeModulePkg/Application/UiApp/UiApp.inf
+  INF ShellPkg/Application/Shell/Shell.inf
+
   !include QcomPkg/Extra.fdf.inc
 
 [FV.FVMAIN_COMPACT]
