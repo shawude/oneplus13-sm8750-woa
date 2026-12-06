@@ -79,7 +79,6 @@ FindCmdDbAddr (
 {
   UINT32 Magic = MmioRead32 (CMD_DB_BASE + 4);
   if (Magic != CMD_DB_MAGIC) {
-    DEBUG ((EFI_D_ERROR, "[TP] CmdDB bad magic=0x%08x\n", Magic));
     return 0;
   }
   // rsc_hdr array starts at +8, 8 entries of 16 bytes each (slv_id:u16, hdr_offset:u16, data_offset:u16, cnt:u16, version:u16, resv[3]:u16)
@@ -139,8 +138,7 @@ RpmhSendVrm (
 
   // Use Active TCS 0 at RSC_TCS_BASE
   UINT64 Tcs = RSC_TCS_BASE;
-  UINT32 Stat = MmioRead32 (Tcs + OffStat);
-  DEBUG ((EFI_D_ERROR, "[TP] RSC v%d.%d TCS0 stat=0x%08x\n", Major, (RscId >> 8) & 0xFF, Stat));
+  (VOID)MmioRead32 (Tcs + OffStat);
 
   UINT32 Addrs[3] = { VrmAddr + 0x0, VrmAddr + 0x4, VrmAddr + 0x8 };
   UINT32 Datas[3] = { Mv, Enable, Mode };
@@ -167,12 +165,10 @@ RpmhSendVrm (
     if (MmioRead32 (Tcs + OffStat) & 1U) {
       // Clear IRQ status
       MmioWrite32 (RSC_TCS_BASE + 0x08, 1U);
-      DEBUG ((EFI_D_ERROR, "[TP] RPMh ldob4 VRM 0x%x -> %dmV EN=%d MODE=%d OK!\n", VrmAddr, Mv, Enable, Mode));
       return TRUE;
     }
     gBS->Stall (10);
   }
-  DEBUG ((EFI_D_ERROR, "[TP] RPMh TCS0 timeout stat=0x%08x\n", MmioRead32 (Tcs + OffStat)));
   return FALSE;
 }
 
@@ -209,7 +205,6 @@ EnableAvddSpmiGpio3 (
     UINT16 Ppid   = (UINT16)((MapVal >> 8) & 0xFFF);
     if (Ppid == 0x098A) {
       UINT32 Owner = MmioRead32 (SPMI_CNFG_BASE + (UINT64)Apid * 4ULL) & 0x7U;
-      DEBUG ((EFI_D_ERROR, "[TP] SPMI 0x098A -> APID=%u Owner=%u (Map=0x%08x)\n", Apid, Owner, MapVal));
       if (Owner != 0) {
         continue;
       }
@@ -227,32 +222,10 @@ EnableAvddSpmiGpio3 (
       Ok &= SpmiV7WriteByte (Apid, 0x44, 0x80);
       Ok &= SpmiV7WriteByte (Apid, 0x45, 0x01);
       Ok &= SpmiV7WriteByte (Apid, 0x46, 0x80);
-      DEBUG ((EFI_D_ERROR, "[TP] AVDD pm8550vs@9 GPIO3 LV/MV HIGH enable Ok=%d\n", Ok ? 1 : 0));
       return Ok;
     }
   }
-  DEBUG ((EFI_D_ERROR, "[TP] SPMI 0x098A not found with Owner=0!\n"));
   return FALSE;
-}
-
-STATIC
-UINT8
-BitBangSpiByte (
-  IN UINT8 Tx
-  )
-{
-  UINT8 Rx = 0;
-  for (INT32 b = 7; b >= 0; b--) {
-    MmioWrite32 (TLMM_INOUT (49), ((Tx >> b) & 1U) ? 2U : 0U); // MOSI = GPIO 49
-    gBS->Stall (2);
-    MmioWrite32 (TLMM_INOUT (50), 2U); // SCLK high = GPIO 50
-    gBS->Stall (2);
-    if (MmioRead32 (TLMM_INOUT (48)) & 1U) { // MISO = GPIO 48
-      Rx |= (UINT8)(1U << b);
-    }
-    MmioWrite32 (TLMM_INOUT (50), 0U); // SCLK low
-  }
-  return Rx;
 }
 
 STATIC
@@ -261,75 +234,30 @@ PowerOnS3910AndProbe (
   VOID
   )
 {
-  DEBUG ((EFI_D_ERROR, "\n[TP] === OnePlus 13 S3910 Power-On + SPI Probe (v38) ===\n"));
-
   // 1. Enable AVDD (3.3V) via pm8550vs@9 GPIO 3
   EnableAvddSpmiGpio3 ();
 
   // 2. Enable VDD (1.8V) via RPMh ldob4
   UINT32 Ldob4Addr = FindCmdDbAddr ("ldob4");
-  DEBUG ((EFI_D_ERROR, "[TP] CmdDB ldob4 addr=0x%08x\n", Ldob4Addr));
   if (Ldob4Addr != 0) {
     RpmhSendVrm (Ldob4Addr, 1800, 1, 7);
   }
 
-  // 3. Configure TLMM SPI bit-bang pins (48=MISO in, 49=MOSI out, 50=SCLK out, 51=CS out), RST=161 out, IRQ=162 in
-  MmioWrite32 (TLMM_CFG (48), 0x0003); // func=0, input, pull-up
-  MmioWrite32 (TLMM_CFG (49), 0x0200); // func=0, output
-  MmioWrite32 (TLMM_CFG (50), 0x0200); // func=0, output
-  MmioWrite32 (TLMM_CFG (51), 0x0200); // func=0, output
-  MmioWrite32 (TLMM_INOUT (50), 0);    // SCLK=0
-  MmioWrite32 (TLMM_INOUT (51), 2);    // CS=1 (idle high)
-  MmioWrite32 (TLMM_CFG (162), 0x0003); // IRQ162 input pull-up
+  // 3. Silent hardware stabilization + TLMM SPI/RST/IRQ init + RST161 pulse (no DEBUG logs)
+  gBS->Stall (200000); // 200ms power rail settle
+  MmioWrite32 (TLMM_CFG (48), 0x0003); // MISO input pull-up
+  MmioWrite32 (TLMM_CFG (49), 0x0200); // MOSI output
+  MmioWrite32 (TLMM_CFG (50), 0x0200); // SCLK output
+  MmioWrite32 (TLMM_CFG (51), 0x0200); // CS_N output
+  MmioWrite32 (TLMM_INOUT (49), 0);
+  MmioWrite32 (TLMM_INOUT (50), 0);
+  MmioWrite32 (TLMM_INOUT (51), 2);    // CS_N idle high
   MmioWrite32 (TLMM_CFG (161), 0x0200); // RST161 output
-
-  // power-delay-ms = 200ms
-  gBS->Stall (200000);
-
-  // Hardware reset: low 10ms, high 80ms
-  MmioWrite32 (TLMM_INOUT (161), 0);
-  gBS->Stall (10000);
-  MmioWrite32 (TLMM_INOUT (161), 2);
-  gBS->Stall (80000);
-
-  UINT32 IrqVal = MmioRead32 (TLMM_INOUT (162)) & 1U;
-  DEBUG ((EFI_D_ERROR, "[TP] Post-reset IRQ162=%u\n", IrqVal));
-
-  // Read 32 bytes (power-on Identify report: expect A5 10 1C 00 ...)
-  UINT8 Buf[32];
-  MmioWrite32 (TLMM_INOUT (51), 0); // CS low
-  gBS->Stall (5);
-  for (UINT32 i = 0; i < 32; i++) {
-    Buf[i] = BitBangSpiByte (0x00);
-  }
-  MmioWrite32 (TLMM_INOUT (51), 2); // CS high
-
-  DEBUG ((EFI_D_ERROR, "[TP] RX0: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
-          Buf[0], Buf[1], Buf[2], Buf[3], Buf[4], Buf[5], Buf[6], Buf[7],
-          Buf[8], Buf[9], Buf[10], Buf[11], Buf[12], Buf[13], Buf[14], Buf[15]));
-
-  // Send TouchComm v1 CMD_IDENTIFY (0x02 0x00 0x00) and read response
-  gBS->Stall (10000);
-  MmioWrite32 (TLMM_INOUT (51), 0);
-  gBS->Stall (5);
-  BitBangSpiByte (0x02);
-  BitBangSpiByte (0x00);
-  BitBangSpiByte (0x00);
-  MmioWrite32 (TLMM_INOUT (51), 2);
-  gBS->Stall (20000);
-
-  MmioWrite32 (TLMM_INOUT (51), 0);
-  gBS->Stall (5);
-  for (UINT32 i = 0; i < 32; i++) {
-    Buf[i] = BitBangSpiByte (0x00);
-  }
-  MmioWrite32 (TLMM_INOUT (51), 2);
-
-  DEBUG ((EFI_D_ERROR, "[TP] ID : %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
-          Buf[0], Buf[1], Buf[2], Buf[3], Buf[4], Buf[5], Buf[6], Buf[7],
-          Buf[8], Buf[9], Buf[10], Buf[11], Buf[12], Buf[13], Buf[14], Buf[15]));
-  DEBUG ((EFI_D_ERROR, "[TP] === Probe Done (waiting 1s) ===\n"));
-  gBS->Stall (1000000);
+  MmioWrite32 (TLMM_CFG (162), 0x0003); // IRQ162 input pull-up
+  MmioWrite32 (TLMM_INOUT (161), 0);    // RST low
+  gBS->Stall (10000);                   // 10ms
+  MmioWrite32 (TLMM_INOUT (161), 2);    // RST high
+  gBS->Stall (80000);                   // 80ms firmware boot
 }
 
 EFI_HANDLE
