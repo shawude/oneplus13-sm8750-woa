@@ -13,6 +13,7 @@
 
 #include "../protocol/syna_tcm.h"
 #include "../protocol/syna_hid.h"
+#include "op13_touch_shared.h"
 
 #define NX_TOUCH_POOL_TAG 'hTxN'
 #define NX_TOUCH_COMMAND_TIMEOUT_MS 2000u
@@ -88,6 +89,8 @@ typedef struct NxDeviceContext {
 
     VHFHANDLE VhfHandle;
     VHFHANDLE VhfPointerHandle;
+    WDFSPINLOCK StateLock;
+    OP13_TOUCH_STATE SharedState;
 
     uint8_t TxWire[SYNA_TCM_MAX_PAYLOAD_SIZE + 3u];
     uint8_t RxWire[SYNA_TCM_MAX_PAYLOAD_SIZE + SYNA_TCM_MESSAGE_HEADER_SIZE + 1u];
@@ -114,6 +117,7 @@ EVT_WDF_DEVICE_D0_EXIT NxEvtDeviceD0Exit;
 EVT_WDF_INTERRUPT_ISR NxEvtInterruptIsr;
 EVT_WDF_TIMER NxEvtPollTimer;
 EVT_WDF_TIMER NxEvtSelfTestTimer;
+EVT_WDF_IO_QUEUE_IO_READ NxEvtIoRead;
 
 EVT_VHF_ASYNC_OPERATION NxEvtVhfGetFeature;
 
