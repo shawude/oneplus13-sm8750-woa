@@ -1,12 +1,12 @@
 @echo off
 setlocal
-set "SRC=%~dp0"
-if "%SRC:~-1%"=="\" set "SRC=%SRC:~0,-1%"
+set "SRC=X:\Op13Wifi"
 
 echo ===============================================
 echo   OnePlus 13 (SM8750) WCN7851 Wi-Fi 7 Loader
 echo ===============================================
-echo [1/4] Trusting test cert & staging peach firmware...
+echo [1/4] Disabling BSOD auto-reboot & staging peach firmware...
+reg add "HKLM\SYSTEM\CurrentControlSet\Control\CrashControl" /v AutoReboot /t REG_DWORD /d 0 /f >nul 2>&1
 certutil -addstore -f Root "%SRC%\Op13TouchTest.cer" >nul 2>&1
 certutil -addstore -f TrustedPublisher "%SRC%\Op13TouchTest.cer" >nul 2>&1
 if not exist "X:\Windows\System32\drivers\peach" mkdir "X:\Windows\System32\drivers\peach"
@@ -22,20 +22,17 @@ sc create PianoWcn7860 type= kernel start= demand binPath= "\SystemRoot\System32
 echo [3/4] Starting PianoWcn7860 (PCIe0 + Peach WCN7851 + Ath12k)...
 sc start PianoWcn7860
 
-echo [4/4] Waiting 10s for PCIe L0 + MHI + Wi-Fi bring-up...
-timeout /t 10 /nobreak >nul
-echo.
-echo --- X:\Windows\PianoWcn7860.log ---
-if exist "X:\Windows\PianoWcn7860.log" (
-    type "X:\Windows\PianoWcn7860.log"
-) else (
-    echo [WARN] Log not created yet.
-    sc query PianoWcn7860
+echo [4/4] Live log polling (8s)...
+for /L %%i in (1,1,8) do (
+    timeout /t 1 /nobreak >nul
+    if exist "X:\Windows\PianoWcn7860.log" (
+        cls
+        echo === PianoWcn7860.log (t=%%is) ===
+        type "X:\Windows\PianoWcn7860.log"
+    )
 )
 echo.
 echo --- PianoWifi.exe status ---
 "%SRC%\PianoWifi.exe" status
 echo.
-echo Usage: "%SRC%\PianoWifi.exe" scan
-echo        "%SRC%\PianoWifi.exe" connect "SSID" "PASSWORD"
 pause
