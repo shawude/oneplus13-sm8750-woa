@@ -1,0 +1,58 @@
+///** @file
+//
+//  String definitions for the Device Manager.
+//
+//  Copyright (c) 2004 - 2018, Intel Corporation. All rights reserved.<BR>
+//  SPDX-License-Identifier: BSD-2-Clause-Patent
+//
+//**/
+
+/=#
+
+#langdef   en-US "English"
+#langdef   fr-FR "Français"
+
+#string STR_EDKII_MENU_TITLE           #language en-US  "设备管理 (Device Manager)"
+                                       #language fr-FR  "设备管理 (Device Manager)"
+#string STR_EDKII_MENU_HELP            #language en-US  "查看并管理当前 UEFI 识别到的硬件设备"
+                                       #language fr-FR  "查看并管理当前 UEFI 识别到的硬件设备"
+#string STR_DEVICES_LIST               #language en-US  "设备列表"
+                                       #language fr-FR  "设备列表"
+#string STR_DISK_DEVICE                #language en-US  "磁盘设备"
+                                       #language fr-FR  "磁盘设备"
+#string STR_VIDEO_DEVICE               #language en-US  "显示设备"
+                                       #language fr-FR  "显示设备"
+#string STR_NETWORK_DEVICE             #language en-US  "网络设备"
+                                       #language fr-FR  "网络设备"
+#string STR_INPUT_DEVICE               #language en-US  "输入设备"
+                                       #language fr-FR  "输入设备"
+#string STR_ON_BOARD_DEVICE            #language en-US  "主板设备"
+                                       #language fr-FR  "主板设备"
+#string STR_OTHER_DEVICE               #language en-US  "其他设备"
+                                       #language fr-FR  "其他设备"
+#string STR_MISSING_STRING             #language en-US  "Missing String"
+                                       #language fr-FR  "Missing String"
+#string STR_EMPTY_STRING               #language en-US  ""
+                                       #language fr-FR  ""
+#string STR_EXIT_STRING                #language en-US  "Press ESC to exit."
+                                       #language fr-FR  "Press ESC to exit."
+#string STR_FORM_NETWORK_DEVICE_TITLE_HEAD  #language en-US  "Network Device"
+#string STR_FORM_NETWORK_DEVICE_TITLE       #language en-US  "Network Device"
+                                       #language fr-FR  "Network Device"
+#string STR_FORM_NETWORK_DEVICE_HELP   #language en-US  "Network Device Help..."
+                                       #language fr-FR  "Network Device Help..."
+#string STR_NETWORK_DEVICE_STRING      #language en-US  "Network Device"
+                                       #language fr-FR  "Network Device"
+#string STR_FORM_NETWORK_DEVICE_LIST_HELP   #language en-US  "Select the network device according the MAC address"
+                                            #language fr-FR  "Select the network device according the MAC address"
+#string STR_FORM_NETWORK_DEVICE_LIST_TITLE  #language en-US  "Network Device List"
+                                            #language fr-FR  "Network Device List"
+#string STR_NETWORK_DEVICE_LIST_STRING      #language en-US  "Network Device List"
+                                            #language fr-FR  "Network Device List"
+#string STR_NETWORK_DEVICE_HELP             #language en-US  "Network Device"
+                                            #language fr-FR  "Network Device"
+//
+// Ensure that this is the last string.  We are using it programmatically
+// to do string token re-usage settings for the Device Manager since we are
+// constantly recreating this page based on HII population.
+////

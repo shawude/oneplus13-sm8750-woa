@@ -1,0 +1,36 @@
+///** @file
+//
+// Copyright (c) 2007 - 2018, Intel Corporation. All rights reserved.<BR>
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+//
+// Module Name:
+//
+//   BootManagerStrings.uni
+//
+// Abstract:
+//
+//   String definitions for Boot Manager formset.
+//
+// Revision History:
+//
+// --*/
+
+/=#
+#langdef   en-US "English"
+#langdef   fr-FR "Français"
+
+#string STR_BM_BANNER                  #language en-US  "高通 BDS 启动菜单 (Boot Manager)"
+                                       #language fr-FR  "高通 BDS 启动菜单 (Boot Manager)"
+#string STR_BOOT_MANAGER_HELP          #language en-US  "选择要启动的设备或内置工具（内置存储、USB、Shell、大容量存储）"
+                                       #language fr-FR  "选择要启动的设备或内置工具（内置存储、USB、Shell、大容量存储）"
+#string STR_HELP_FOOTER                #language en-US  "使用音量键上下选择，电源键确认，Esc 返回主菜单。"
+                                       #language fr-FR  "使用音量键上下选择，电源键确认，Esc 返回主菜单。"
+#string STR_AND                        #language en-US  " 与 "
+                                       #language fr-FR  " 与 "
+#string STR_BOOT_OPTION_BANNER         #language en-US  "启动项选择"
+                                       #language fr-FR  "启动项选择"
+#string STR_ANY_KEY_CONTINUE           #language en-US  "按任意键继续..."
+                                       #language fr-FR  "按任意键继续..."
+#string STR_LAST_STRING                #language en-US  ""
+                                       #language fr-FR  ""
+
