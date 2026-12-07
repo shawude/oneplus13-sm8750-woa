@@ -282,19 +282,19 @@ NxControllerStart(_In_ NxDeviceContext *Context)
         const uint8_t dc_no_doze[3]  = { 0x01u, 0x01u, 0x00u };
         const uint8_t dc_no_hsync[3] = { 0x05u, 0x01u, 0x00u };
         const uint8_t dc_no_gest[3]  = { 0x09u, 0x00u, 0x00u };
-        const uint8_t dc_hbp_mode[3] = { 0x11u, 0x01u, 0x00u }; /* 1 = active scanning */
+        const uint8_t dc_lbp_mode[3] = { 0x11u, 0x02u, 0x00u }; /* 2 = LBP (Android on-chip REPORT_TOUCH 0x11) */
         const uint8_t hbp_report_code = 0x23u;
-        const uint8_t raw_report_code = 0x13u; /* REPORT_RAW: pure 17x38 uint16_t raw capacitance grid */
+        const uint8_t raw_report_code = 0x13u;
         const uint8_t dc11_id = 0x11u;
         uint8_t rb[4] = { 0 };
         size_t rb_len = 0;
-        NTSTATUS st11, st13;
+        NTSTATUS st11;
 
         (void)NxIssueCommand(Context, SYNA_CMD_EXIT_DEEP_SLEEP, NULL, 0, NULL, 0, NULL);
         (void)NxIssueCommand(Context, 0x24u, dc_no_gest, sizeof(dc_no_gest), NULL, 0, NULL);
         (void)NxIssueCommand(Context, 0x24u, dc_no_doze, sizeof(dc_no_doze), NULL, 0, NULL);
         (void)NxIssueCommand(Context, 0x24u, dc_no_hsync, sizeof(dc_no_hsync), NULL, 0, NULL);
-        st11 = NxIssueCommand(Context, 0x24u, dc_hbp_mode, sizeof(dc_hbp_mode), NULL, 0, NULL);
+        st11 = NxIssueCommand(Context, 0x24u, dc_lbp_mode, sizeof(dc_lbp_mode), NULL, 0, NULL);
         NxDiagValue(Context, L"NXDc11Status", (ULONG)st11);
         if (NT_SUCCESS(NxIssueCommand(Context, 0x23u /* CMD_GET_DYNAMIC_CONFIG */,
                                       &dc11_id, 1u, rb, sizeof(rb), &rb_len)) && rb_len >= 2u) {
@@ -303,10 +303,9 @@ NxControllerStart(_In_ NxDeviceContext *Context)
         (void)NxIssueCommand(Context, 0x06u /* CMD_DISABLE_REPORT */,
                              &hbp_report_code, sizeof(hbp_report_code),
                              NULL, 0, NULL);
-        st13 = NxIssueCommand(Context, SYNA_CMD_ENABLE_REPORT,
-                              &raw_report_code, sizeof(raw_report_code),
-                              NULL, 0, NULL);
-        NxDiagValue(Context, L"NXEnable13Status", (ULONG)st13);
+        (void)NxIssueCommand(Context, 0x06u /* CMD_DISABLE_REPORT */,
+                             &raw_report_code, sizeof(raw_report_code),
+                             NULL, 0, NULL);
     }
 
     status = NxIssueCommand(Context, SYNA_CMD_ENABLE_REPORT,
@@ -336,16 +335,25 @@ NxProcessRawGrid(_In_ NxDeviceContext *Context,
 {
     const ULONG rows = 17u;
     const ULONG cols = 38u;
-    const int32_t thresh = 25;
+    const int32_t enter_thresh = 68;
+    const int32_t fast_thresh = 95;
+    const int32_t stay_thresh = 42;
+    const int32_t centroid_floor = 24;
     static uint32_t s_base_acc[17][38];
-    static uint16_t s_base[17][38];
+    static uint32_t s_base_q8[17][38];
     static int32_t grid[17][38];
     static BOOLEAN s_was_touching = FALSE;
+    static ULONG s_down_streak = 0;
     static ULONG s_raw_frames = 0;
+    static ULONG s_peak_diff = 0;
+    static BOOLEAN s_slot_used[SYNA_TCM_MAX_CONTACTS];
+    static uint32_t s_slot_x[SYNA_TCM_MAX_CONTACTS];
+    static uint32_t s_slot_y[SYNA_TCM_MAX_CONTACTS];
     SynaTouchFrame frame;
     ULONG r, c;
     int32_t max_val = 0;
     ULONG max_r = 0, max_c = 0;
+    int32_t active_thresh;
 
     if (Length < rows * cols * 2u) {
         return;
@@ -357,6 +365,7 @@ NxProcessRawGrid(_In_ NxDeviceContext *Context,
             uint16_t s0 = (uint16_t)Data[0] | ((uint16_t)Data[1] << 8);
             uint16_t sm = (uint16_t)Data[646] | ((uint16_t)Data[647] << 8);
             RtlZeroMemory(s_base_acc, sizeof(s_base_acc));
+            RtlZeroMemory(s_slot_used, sizeof(s_slot_used));
             NxDiagValue(Context, L"NXRawSample0", s0);
             NxDiagValue(Context, L"NXRawSampleMid", sm);
         }
@@ -366,7 +375,7 @@ NxProcessRawGrid(_In_ NxDeviceContext *Context,
                 uint16_t raw = (uint16_t)Data[off] | ((uint16_t)Data[off + 1u] << 8);
                 s_base_acc[r][c] += (uint32_t)raw;
                 if (s_raw_frames == 16u) {
-                    s_base[r][c] = (uint16_t)(s_base_acc[r][c] / 16u);
+                    s_base_q8[r][c] = (s_base_acc[r][c] / 16u) << 8;
                 }
             }
         }
@@ -377,7 +386,8 @@ NxProcessRawGrid(_In_ NxDeviceContext *Context,
         for (c = 0u; c < cols; ++c) {
             size_t off = (r * cols + c) * 2u;
             uint16_t raw = (uint16_t)Data[off] | ((uint16_t)Data[off + 1u] << 8);
-            int32_t v = (int32_t)raw - (int32_t)s_base[r][c];
+            int32_t base = (int32_t)(s_base_q8[r][c] >> 8);
+            int32_t v = (int32_t)raw - base;
             if (v < 0) { v = -v; }
             if (v > 20000) { v = 0; }
             grid[r][c] = v;
@@ -389,16 +399,34 @@ NxProcessRawGrid(_In_ NxDeviceContext *Context,
         }
     }
 
+    if ((ULONG)max_val > s_peak_diff) {
+        s_peak_diff = (ULONG)max_val;
+    }
+    Context->SharedState.ready = 0x20000000u | ((s_raw_frames & 0xFFFu) << 16) | (s_peak_diff & 0xFFFFu);
+
+    /* Slow adaptive baseline tracking when no finger is near the screen */
+    if (!s_was_touching && max_val < stay_thresh && ((s_raw_frames & 1u) == 0u)) {
+        for (r = 0u; r < rows; ++r) {
+            for (c = 0u; c < cols; ++c) {
+                size_t off = (r * cols + c) * 2u;
+                uint16_t raw = (uint16_t)Data[off] | ((uint16_t)Data[off + 1u] << 8);
+                s_base_q8[r][c] = s_base_q8[r][c] - (s_base_q8[r][c] >> 6) + ((uint32_t)raw << 2);
+            }
+        }
+    }
+
+    active_thresh = s_was_touching ? stay_thresh : enter_thresh;
+
     RtlZeroMemory(&frame, sizeof(frame));
-    for (r = 0u; r < rows && frame.parsed_contacts < 5u; ++r) {
-        for (c = 0u; c < cols && frame.parsed_contacts < 5u; ++c) {
+    for (r = 0u; r < rows && frame.parsed_contacts < SYNA_TCM_MAX_CONTACTS; ++r) {
+        for (c = 0u; c < cols && frame.parsed_contacts < SYNA_TCM_MAX_CONTACTS; ++c) {
             int32_t v = grid[r][c];
             int dr, dc;
             BOOLEAN is_peak = TRUE;
             int64_t sw = 0, sr = 0, sc = 0;
             SynaContact *ct;
 
-            if (v < thresh) {
+            if (v < active_thresh) {
                 continue;
             }
             for (dr = -1; dr <= 1 && is_peak; ++dr) {
@@ -424,8 +452,8 @@ NxProcessRawGrid(_In_ NxDeviceContext *Context,
                     if (nr < 0 || nr >= (int)rows || nc < 0 || nc >= (int)cols) {
                         continue;
                     }
-                    if (grid[nr][nc] > 8) {
-                        int64_t w = (int64_t)grid[nr][nc];
+                    if (grid[nr][nc] > centroid_floor) {
+                        int64_t w = (int64_t)(grid[nr][nc] - centroid_floor);
                         sw += w;
                         sr += w * (int64_t)nr;
                         sc += w * (int64_t)nc;
@@ -446,24 +474,79 @@ NxProcessRawGrid(_In_ NxDeviceContext *Context,
         }
     }
 
+    /* Stable nearest-neighbor slot tracking for up to 10 simultaneous fingers */
+    if (frame.parsed_contacts > 0u) {
+        BOOLEAN next_used[SYNA_TCM_MAX_CONTACTS];
+        BOOLEAN matched[SYNA_TCM_MAX_CONTACTS];
+        ULONG i, s;
+        RtlZeroMemory(next_used, sizeof(next_used));
+        RtlZeroMemory(matched, sizeof(matched));
+        for (i = 0u; i < frame.parsed_contacts; ++i) {
+            ULONG best_s = SYNA_TCM_MAX_CONTACTS;
+            ULONGLONG best_d2 = 0xFFFFFFFFFFFFFFFFULL;
+            for (s = 0u; s < SYNA_TCM_MAX_CONTACTS; ++s) {
+                if (!s_slot_used[s] || next_used[s]) continue;
+                {
+                    int64_t dx = (int64_t)frame.contacts[i].x - (int64_t)s_slot_x[s];
+                    int64_t dy = (int64_t)frame.contacts[i].y - (int64_t)s_slot_y[s];
+                    ULONGLONG d2 = (ULONGLONG)(dx * dx + dy * dy);
+                    /* Max jump per 8ms frame: ~3500 logical units (~350 px) */
+                    if (d2 < best_d2 && d2 < (3500ULL * 3500ULL)) {
+                        best_d2 = d2;
+                        best_s = s;
+                    }
+                }
+            }
+            if (best_s < SYNA_TCM_MAX_CONTACTS) {
+                frame.contacts[i].index = (uint8_t)best_s;
+                next_used[best_s] = TRUE;
+                s_slot_x[best_s] = frame.contacts[i].x;
+                s_slot_y[best_s] = frame.contacts[i].y;
+                matched[i] = TRUE;
+            }
+        }
+        for (i = 0u; i < frame.parsed_contacts; ++i) {
+            if (matched[i]) continue;
+            for (s = 0u; s < SYNA_TCM_MAX_CONTACTS; ++s) {
+                if (!next_used[s]) {
+                    frame.contacts[i].index = (uint8_t)s;
+                    next_used[s] = TRUE;
+                    s_slot_x[s] = frame.contacts[i].x;
+                    s_slot_y[s] = frame.contacts[i].y;
+                    break;
+                }
+            }
+        }
+        RtlCopyMemory(s_slot_used, next_used, sizeof(s_slot_used));
+    } else {
+        RtlZeroMemory(s_slot_used, sizeof(s_slot_used));
+    }
+
     frame.active_objects = frame.parsed_contacts;
     if ((s_raw_frames & 0xFu) == 1u) {
         NxDiagValue(Context, L"NXRawFrames", s_raw_frames);
         NxDiagValue(Context, L"NXRawMaxDiff", (ULONG)max_val);
+        NxDiagValue(Context, L"NXRawPeakDiff", s_peak_diff);
         NxDiagValue(Context, L"NXRawMaxRC", (max_r << 8) | max_c);
     }
     if (frame.parsed_contacts > 0u) {
-        NTSTATUS st = NxVhfSubmitFrame(Context, &frame);
-        s_was_touching = TRUE;
-        if ((s_raw_frames & 0x7u) == 1u) {
-            NxDiagValue(Context, L"NXLastContacts", frame.parsed_contacts);
-            NxDiagValue(Context, L"NXLastX0", frame.contacts[0].x);
-            NxDiagValue(Context, L"NXLastY0", frame.contacts[0].y);
-            NxDiagValue(Context, L"NXLastHidStatus", (ULONG)st);
+        ++s_down_streak;
+        if (s_was_touching || max_val >= fast_thresh || s_down_streak >= 2u) {
+            NTSTATUS st = NxVhfSubmitFrame(Context, &frame);
+            s_was_touching = TRUE;
+            if ((s_raw_frames & 0x7u) == 1u) {
+                NxDiagValue(Context, L"NXLastContacts", frame.parsed_contacts);
+                NxDiagValue(Context, L"NXLastX0", frame.contacts[0].x);
+                NxDiagValue(Context, L"NXLastY0", frame.contacts[0].y);
+                NxDiagValue(Context, L"NXLastHidStatus", (ULONG)st);
+            }
         }
-    } else if (s_was_touching) {
-        (void)NxVhfSubmitRelease(Context);
-        s_was_touching = FALSE;
+    } else {
+        s_down_streak = 0u;
+        if (s_was_touching) {
+            (void)NxVhfSubmitRelease(Context);
+            s_was_touching = FALSE;
+        }
     }
 }
 
@@ -612,6 +695,7 @@ NxProcessMessage(_In_ NxDeviceContext *Context,
     }
     if (result == SYNA_RESULT_OK) {
         NTSTATUS submit_status = NxVhfSubmitFrame(Context, &frame);
+        Context->SharedState.ready = 0x30000000u | ((s_msg_cnt & 0xFFFu) << 16) | ((ULONG)frame.parsed_contacts << 8) | (ULONG)(submit_status & 0xFFu);
         if ((s_msg_cnt & 0xFu) == 1u) {
             NxDiagValue(Context, L"NXLastContacts", frame.parsed_contacts);
             NxDiagValue(Context, L"NXLastActive", frame.active_objects);

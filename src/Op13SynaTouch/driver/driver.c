@@ -6,23 +6,17 @@
 void
 NxDiagValue(_In_ NxDeviceContext *Context, _In_ PCWSTR Name, _In_ ULONG Value)
 {
-    WDFKEY key;
-    UNICODE_STRING name;
-    if (!NT_SUCCESS(WdfDriverOpenParametersRegistryKey(
-            WdfDeviceGetDriver(Context->Device), KEY_SET_VALUE,
-            WDF_NO_OBJECT_ATTRIBUTES, &key))) {
-        return;
-    }
-    RtlInitUnicodeString(&name, Name);
-    (void)WdfRegistryAssignULong(key, &name, Value);
-    WdfRegistryClose(key);
+    UNREFERENCED_PARAMETER(Context);
+    UNREFERENCED_PARAMETER(Name);
+    UNREFERENCED_PARAMETER(Value);
 }
 
 void
 NxDiagStage(_In_ NxDeviceContext *Context, _In_ ULONG Stage, _In_ NTSTATUS Status)
 {
-    NxDiagValue(Context, L"NXStatus", (ULONG)Status);
-    NxDiagValue(Context, L"NXStage", Stage);
+    UNREFERENCED_PARAMETER(Context);
+    UNREFERENCED_PARAMETER(Stage);
+    UNREFERENCED_PARAMETER(Status);
 }
 
 static void
@@ -35,7 +29,7 @@ NxReadDeviceSettings(_In_ WDFDEVICE Device, _Inout_ NxDeviceContext *Context)
     Context->ProgramTlmm = FALSE;
     Context->GeniClockSelect = 0u;
     Context->GeniClockDivider = 2u;
-    Context->SelfTestEnabled = TRUE;
+    Context->SelfTestEnabled = FALSE;
 
     if (!NT_SUCCESS(WdfDeviceOpenRegistryKey(Device,
                                               PLUGPLAY_REGKEY_DEVICE,
@@ -83,6 +77,28 @@ NxCreateDeviceObjects(_In_ WDFDEVICE Device, _Inout_ NxDeviceContext *Context)
     status = WdfWaitLockCreate(&attributes, &Context->IoLock);
     if (!NT_SUCCESS(status)) {
         return status;
+    }
+
+    status = WdfSpinLockCreate(&attributes, &Context->StateLock);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    /* Expose \\.\Op13Touch for user-mode Op13TouchAgent.exe */
+    {
+        DECLARE_CONST_UNICODE_STRING(sym_name, L"\\DosDevices\\Op13Touch");
+        WDF_IO_QUEUE_CONFIG queue_config;
+
+        status = WdfDeviceCreateSymbolicLink(Device, &sym_name);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+        WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queue_config, WdfIoQueueDispatchParallel);
+        queue_config.EvtIoRead = NxEvtIoRead;
+        status = WdfIoQueueCreate(Device, &queue_config, WDF_NO_OBJECT_ATTRIBUTES, WDF_NO_HANDLE);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
     }
 
     status = WdfIoTargetCreate(Device, &attributes, &Context->SpbTarget);
@@ -397,7 +413,10 @@ NxEvtDeviceD0Entry(_In_ WDFDEVICE Device,
     }
     status = NxControllerStart(context);
     if (!NT_SUCCESS(status)) {
+        context->SharedState.ready = (ULONG)status;
         NxDiagValue(context, L"NXStatus", (ULONG)status);
+    } else {
+        context->SharedState.ready = 0x10000001u;
     }
     context->Powered = NT_SUCCESS(status);
     if (!NT_SUCCESS(status)) {
@@ -505,11 +524,12 @@ NxEvtPollTimer(_In_ WDFTIMER Timer)
             if (message.code != SYNA_STATUS_IDLE) {
                 static ULONG s_any = 0;
                 ++s_any;
-                if ((s_any & 0xFu) == 1u) {
-                    NxDiagValue(context, L"NXAnyMsgCode", message.code);
-                    NxDiagValue(context, L"NXAnyMsgLen", (ULONG)message.payload_length);
+                if ((context->SharedState.ready & 0xF0000000u) != 0x20000000u) {
+                    context->SharedState.ready = 0x10000000u | ((s_ticks & 0xFFFu) << 16) | (((ULONG)message.code & 0xFFu) << 8) | (irq_low ? 1u : 0u);
                 }
                 NxProcessMessage(context, &message);
+            } else if ((context->SharedState.ready & 0xF0000000u) != 0x20000000u) {
+                context->SharedState.ready = 0x10000000u | ((s_ticks & 0xFFFu) << 16) | (irq_low ? 1u : 0u);
             }
             if (!NxPollIrqAsserted(context)) {
                 break;
@@ -531,6 +551,32 @@ NxEvtPollTimer(_In_ WDFTIMER Timer)
  *   - neither moves            -> VHF/HID child or input stack broken
  *   - both move                -> HID pipe proven, controller is the only gap
  */
+VOID
+NxEvtIoRead(_In_ WDFQUEUE Queue,
+            _In_ WDFREQUEST Request,
+            _In_ size_t Length)
+{
+    WDFDEVICE device = WdfIoQueueGetDevice(Queue);
+    NxDeviceContext *context = NxGetDeviceContext(device);
+    PVOID out_buf = NULL;
+    size_t out_len = 0;
+    NTSTATUS status;
+
+    if (Length < sizeof(OP13_TOUCH_STATE)) {
+        WdfRequestCompleteWithInformation(Request, STATUS_BUFFER_TOO_SMALL, 0);
+        return;
+    }
+    status = WdfRequestRetrieveOutputBuffer(Request, sizeof(OP13_TOUCH_STATE), &out_buf, &out_len);
+    if (!NT_SUCCESS(status)) {
+        WdfRequestCompleteWithInformation(Request, status, 0);
+        return;
+    }
+    WdfSpinLockAcquire(context->StateLock);
+    RtlCopyMemory(out_buf, &context->SharedState, sizeof(OP13_TOUCH_STATE));
+    WdfSpinLockRelease(context->StateLock);
+    WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof(OP13_TOUCH_STATE));
+}
+
 VOID
 NxEvtSelfTestTimer(_In_ WDFTIMER Timer)
 {

@@ -296,7 +296,9 @@ SynaTcmParseTouchReport(const uint8_t *config,
                 return SYNA_RESULT_UNSUPPORTED;
             }
             loop_active_only = (uint8_t)(code == SYNA_TOUCH_FOREACH_ACTIVE_OBJECT);
-            if (loop_active_only && have_active_count && active_objects == 0u) {
+            if (loop_active_only &&
+                ((have_active_count && active_objects == 0u) ||
+                 bit_offset >= report_length * 8u)) {
                 result = SynaFindForeachEnd(config, config_length,
                                             config_index, &config_index);
                 if (result != SYNA_RESULT_OK) {
