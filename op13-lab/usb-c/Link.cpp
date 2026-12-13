@@ -157,29 +157,59 @@ static bool scanPnp(bool requireDetached,WCHAR* service,ULONG* problem){
     service[63]=0;
     return true;
 }
-static bool ensureService(){
-    if (!runningFromRAM || !isTargetPE() || !fileOK(ufxpath,payloads[0].hash)) {err=ERROR_BAD_ENVIRONMENT;return false;}
-    SC_HANDLE m=OpenSCManagerW(nullptr,nullptr,SC_MANAGER_CONNECT|SC_MANAGER_CREATE_SERVICE);
-    if (!m){err=GetLastError();return false;}
-    SC_HANDLE s=CreateServiceW(m,L"Ufx01000",L"USB Function Class Extension",SERVICE_QUERY_STATUS,
-        SERVICE_KERNEL_DRIVER,SERVICE_DEMAND_START,SERVICE_ERROR_NORMAL,L"System32\\drivers\\ufx01000.sys",
-        L"System Bus Extender",nullptr,nullptr,nullptr,nullptr);
-    err=GetLastError();
-    if (!s && err==ERROR_SERVICE_EXISTS){
-        s=OpenServiceW(m,L"Ufx01000",SERVICE_QUERY_CONFIG);
-        if (s) {
-            DWORD need=0;
-            auto cfg=(QUERY_SERVICE_CONFIGW*)raw;
-            if (!QueryServiceConfigW(s,cfg,sizeof(raw),&need)||cfg->dwServiceType!=SERVICE_KERNEL_DRIVER ||
-                cfg->dwStartType!=SERVICE_DEMAND_START ||
-                (lstrcmpiW(cfg->lpBinaryPathName,L"System32\\drivers\\ufx01000.sys") &&
-                 lstrcmpiW(cfg->lpBinaryPathName,L"\\SystemRoot\\System32\\drivers\\ufx01000.sys"))){
-                CloseServiceHandle(s);s=nullptr;err=ERROR_INVALID_DATA;
-            }
-        }
+// QueryServiceConfigW accepts at most 8192 bytes. Never reuse the 512K I/O buffer.
+// Always inspect a created OR existing service and distinguish transport errors
+// from a real configuration mismatch. Never rewrite an existing service.
+static WCHAR serviceStep[140]=L"P3 · UFX 服务";
+static const WCHAR serviceBin[]=L"\\SystemRoot\\System32\\drivers\\ufx01000.sys";
+static bool validBin(const WCHAR *path){
+    return path&&(!lstrcmpiW(path,serviceBin)||
+         !lstrcmpiW(path,L"System32\\drivers\\ufx01000.sys")||
+         !lstrcmpiW(path,ufxpath)||
+         !lstrcmpiW(path,L"\\??\\X:\\Windows\\System32\\drivers\\ufx01000.sys")||
+         !lstrcmpiW(path,L"%SystemRoot%\\System32\\drivers\\ufx01000.sys"));
+}
+static bool readConfig(SC_HANDLE svc){
+    alignas(QUERY_SERVICE_CONFIGW) static BYTE configBytes[8192];
+    auto cfg=(QUERY_SERVICE_CONFIGW*)configBytes;
+    DWORD need=0;
+    if(!QueryServiceConfigW(svc,cfg,sizeof(configBytes),&need)){
+        err=GetLastError();wsprintfW(serviceStep,L"P3Q · 查询服务，所需 %u 字节",need);
+        return false;
     }
-    if(s)CloseServiceHandle(s);
-    CloseServiceHandle(m);return s!=nullptr;
+    if(cfg->dwServiceType!=SERVICE_KERNEL_DRIVER||cfg->dwStartType!=SERVICE_DEMAND_START){
+        wsprintfW(serviceStep,L"P3T · 服务类型 %u　启动 %u",cfg->dwServiceType,cfg->dwStartType);
+        err=ERROR_INVALID_DATA;return false;
+    }
+    if(!validBin(cfg->lpBinaryPathName)){
+        lstrcpyW(serviceStep,L"P3B · 已有 UFX 路径不同，已保留");
+        err=ERROR_BAD_PATHNAME;return false;
+    }
+    err=ERROR_SUCCESS;return true;
+}
+static bool ensureService(){
+    if(!runningFromRAM||!isTargetPE()||!fileOK(ufxpath,payloads[0].hash)){
+        err=ERROR_BAD_ENVIRONMENT;return false;
+    }
+    SC_HANDLE m=OpenSCManagerW(nullptr,nullptr,SC_MANAGER_CONNECT|SC_MANAGER_CREATE_SERVICE);
+    if(!m){err=GetLastError();lstrcpyW(serviceStep,L"P3M · 打开服务管理器");return false;}
+    SC_HANDLE svc=OpenServiceW(m,L"Ufx01000",SERVICE_QUERY_CONFIG);
+    err=svc?ERROR_SUCCESS:GetLastError();
+    if(!svc&&err==ERROR_SERVICE_DOES_NOT_EXIST){
+        svc=CreateServiceW(m,L"Ufx01000",L"USB Function Class Extension",SERVICE_QUERY_CONFIG,
+             SERVICE_KERNEL_DRIVER,SERVICE_DEMAND_START,SERVICE_ERROR_NORMAL,serviceBin,
+             L"System Bus Extender",nullptr,nullptr,nullptr,nullptr);
+        err=svc?ERROR_SUCCESS:GetLastError();
+        if(!svc&&err==ERROR_SERVICE_EXISTS){
+            svc=OpenServiceW(m,L"Ufx01000",SERVICE_QUERY_CONFIG);
+            err=svc?ERROR_SUCCESS:GetLastError();
+        }
+        logline(L"SCM create",err);
+    }else logline(L"SCM reuse",err);
+    bool ok=svc&&readConfig(svc);
+    if(!svc)lstrcpyW(serviceStep,L"P3O · 打开或创建 UFX 服务");
+    if(svc)CloseServiceHandle(svc);
+    CloseServiceHandle(m);return ok;
 }
 static bool put(HKEY k,const WCHAR *name,DWORD type,const void *value,DWORD length){
     err=RegSetValueExW(k,name,0,type,(const BYTE*)value,length);return err==ERROR_SUCCESS;
@@ -348,14 +378,16 @@ static bool exchange(HANDLE h){
     if(err)return fail(L"U6 · USB 发送",err);
     memset(ack,0,sizeof(ack));got=0;
     err=ioctl(h,IOCTL_GENERICUSBFN_TRANSFER_OUT,&outPipe,sizeof(outPipe),ack,sizeof(ack),&got,20000);
-    if(err||!goodAck(got))return fail(L"U7 · 电脑确认",err?err:ERROR_INVALID_DATA);
+    if(err)return fail(L"U7 · 电脑确认",err);
+    if(!goodAck(got))return fail(L"U7A · 确认内容不符，收到字节",got);
     show(L"USB-C 双向通信已通过",L"电脑收到了测试报告，手机也读到了确认。",L"这只验证直连，未改动 Android 分区。");
     return true;
 }
 static bool listen(HANDLE h){
     DWORD got=0;
     err=ioctl(h,IOCTL_GENERICUSBFN_GET_CLASS_INFO,nullptr,0,&classes,sizeof(classes),&got,6000);
-    if(err||got<sizeof(USBFN_CLASS_INTERFACE))return fail(L"U3 · 读取端点",err?err:ERROR_INVALID_DATA);
+    if(err)return fail(L"U3 · 读取端点",err);
+    if(got<sizeof(USBFN_CLASS_INTERFACE))return fail(L"U3L · 端点数据长度",got);
     logline(L"class bytes",got);
     logline(L"high-speed pipes",classes.HighSpeedClassInterface.PipeCount);
     err=ioctl(h,IOCTL_GENERICUSBFN_ACTIVATE_USB_BUS,nullptr,0,nullptr,0,nullptr,12000);
@@ -370,7 +402,8 @@ static bool listen(HANDLE h){
         if(remain>120000)break;
         err=ioctl(h,IOCTL_GENERICUSBFN_BUS_EVENT_NOTIFICATION,nullptr,0,&event,sizeof(event),&got,remain);
         if(err==WAIT_TIMEOUT)break;
-        if(err||got<sizeof(USBFN_EVENT))return fail(L"U5 · 设备事件",err?err:ERROR_INVALID_DATA);
+        if(err)return fail(L"U5 · 设备事件",err);
+        if(got<sizeof(USBFN_EVENT))return fail(L"U5L · 事件长度",got);
         last=event.Event;
         logline(L"bus event",last);
         if(last==UsbfnEventDetach||last==UsbfnEventUnConfigured) continue;
@@ -421,7 +454,7 @@ static bool tryLink(){
             if(!writeVerified(p,p.id==201?ufxpath:dest))return fail(L"P2 · X: 文件",err);
         }
         if(!fileOK(hostInf,hostInfHash))return fail(L"P2 · 主机恢复文件不同",ERROR_CRC);
-        if(!ensureService())return fail(L"P3 · UFX 服务",err);
+        if(!ensureService())return fail(serviceStep,err);
         if(!kmdfMapping(true)||!kmdfMapping(false))return fail(L"P3K · KMDF 版本映射",err);
         if(!configure())return fail(L"P4 · USBFN 配置",err);
         if(!scanPnp(true,svc,&problem)||lstrcmpiW(svc,L"USBXHCI")||problem)return fail(L"P5 · 设备状态已变",err);
@@ -492,6 +525,19 @@ static bool tryLink(){
 #ifdef HOST_TEST
 static DWORD selfTest(){
     if(isTargetPE()||runningFromRAM||kmdfMapping(true)||kmdfMapping(false)||configure()||ensureService())return 1;
+    if(!validBin(serviceBin)||!validBin(L"system32\\drivers\\Ufx01000.sys")||
+        validBin(nullptr)||validBin(L"D:\\Windows\\System32\\drivers\\ufx01000.sys")||
+        validBin(L"X:\\Windows\\System32\\drivers\\ufx01000.sys.old"))return 12;
+    // Test precisely the same read-only SCM call on the host if UFX is installed.
+    SC_HANDLE m=OpenSCManagerW(nullptr,nullptr,SC_MANAGER_CONNECT);
+    if(!m)return 13;
+    SC_HANDLE svc=OpenServiceW(m,L"Ufx01000",SERVICE_QUERY_CONFIG);
+    if(!svc&&GetLastError()!=ERROR_SERVICE_DOES_NOT_EXIST)return 14;
+    if(svc){
+        if(!readConfig(svc))return 15;
+        CloseServiceHandle(svc);
+    }
+    CloseServiceHandle(m);
     for (auto &e:payloads) if(!resource(e))return 2;
     if(sizeof(usbDescriptor)!=23||sizeof(osCompat)!=40||sizeof(osExt)!=146||
        !match(osCompat+18,(const BYTE*)"WINUSB",6))return 3;

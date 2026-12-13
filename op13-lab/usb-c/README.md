@@ -42,11 +42,16 @@ $py = '.\venv\Scripts\python.exe'
 & $py .\op13-lab\usb-c\inspect_usb.py
 & $py .\op13-lab\usb-c\host_link.py --test
 & $py .\op13-lab\usb-c\test_usb.py -v
+& $py .\op13-lab\usb-c\test_pe_logic.py
+& $py .\op13-lab\usb-c\test_transport.py
 & $py .\op13-lab\test_lab.py -v
 ```
 
 - `extract_usb.py --iso "完整 ARM64 ISO 路径"` 从只读源和现有 `out/pe-offline-01/boot.wim` 对照 27 个文件，临时解出的 install.wim 在检查结束后移除；传 `--copy-missing` 只补不存在的本地文件。也可用 `--wim` 直接指定 install.wim。另需 7-Zip、wimlib、Windows SDK 26100、WDK、LLVM、Visual Studio C++、pefile、python-registry。没有将完整安装映像放进测试包。
 - `build_link.py --tag C3` 在本地新输出目录编译一份带新标签的构建。INF 未变化时复用既有测试目录签名并核验哈希；测试签名只针对本机 PE 已使用的测试证书。微软原版 SYS 不做修改。x64 版本仅作内嵌数据、排除宿主机、端点和包内容检查，ARM64 GUI 另核对 PE 导入与资源。不要将新标签视为新版本实测。
 - 校验脚本对真实 ISO/PE SYSTEM 的类映射做对照，还在临时目录中验证 ACK 时机、写盘失败、异常包、重复接口、U 盘文件保护。测试过程不打开实际 USB 端点。
+
+- test_pe_logic.py 取出已归档 C2 的 C++ 逻辑，在内存模型中验证 KMDF、识别旧 C1、拒绝覆盖冲突值、检测外设和恢复主机状态机。模型的 x64 可执行文件在启动前检查导入表，只允许 8 个基础 kernel32 函数，不连接真实设备。
+- test_transport.py 用同一份 C2 代码与 PC 解析器重放 7 组输入（含本机收到的 3 份旧报告），每组模拟 13 条总线/读写路径，包括空记录、短包、损坏 ACK、失败恢复、Full/High/Super Speed。真实的 01:15 归档能留下 654 字节筛选结果，其他两份较早结束的归档各 67 字节。这些数字不是实际 USB 传输记录。
 
 参考：[微软设备端驱动](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-device-side-drivers-in-windows)、[USB 双角色栈](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-dual-role-driver-stack-architecture)、[USBFN 描述符配置](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-registry-settings-for-a-function-controller-driver)、[GenericUsbFn](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/user-mode-services-ufx)、[Type-C 控制器启动要求](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/function-controller-bringup-for-a-usb-type-c-system)、[代码 37](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/cm-prob-failed-driver-entry)、[NTSTATUS 对照](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55)、[私有测试编号](https://pid.codes/1209/0001/)。
