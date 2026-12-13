@@ -1,0 +1,139 @@
+"""Hardware-free end-to-end tests of the lab USB protocol and build artifacts."""
+from pathlib import Path
+import ctypes as c
+from contextlib import redirect_stdout
+import hashlib
+import io
+import re
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch, Mock
+
+import build_link as b
+import host_link as h
+
+FAKE_PATH=r"\\?\usb#vid_1209&pid_0001#6&0000&0&1#"+h.PC_GUID
+FRAME=(h.HEADER+b"htt_probe 2a_macbuf161: rc=0 cr=1 hp=60 tp=60\n"
+       b"[wifi] stat stage=5 scans=0 bss=0 err=-11\nEND\n").ljust(4095,b"\0")
+
+class Fake(h.Link):
+    """Drive exactly the PC implementation, replacing only external ABI calls."""
+    def __init__(self,report=FRAME):
+        self.report=report
+        self.events=[]
+        self.writes=[]
+        self.create=lambda *args:self.events.append(("open",args)) or 123
+        self.init=lambda fd,handle:self.set(handle,h.ptr,456)
+        self.close=lambda fd:self.events.append(("close",fd))
+        self.free=lambda handle:self.events.append(("free",handle.value))
+        self.policy=lambda handle,ep,code,size,t:self.events.append(("policy",ep,code,size,self.get(t,h.u32))) or 1
+        self.interface=lambda handle,n,d:self.assign(d,h.Interface(9,4,0,0,2,255,0,0,0))
+        self.pipe=lambda handle,alt,i,p:self.assign(p,h.Pipe(2,(0x02,0x81)[i],512,0))
+    def get(self,ptr,kind):
+        return c.cast(ptr,c.POINTER(kind)).contents.value
+    def set(self,ptr,kind,value):
+        c.cast(ptr,c.POINTER(kind)).contents.value=value
+        return 1
+    def assign(self,ptr,src):
+        c.memmove(ptr,c.byref(src),c.sizeof(src))
+        return 1
+    def read(self,handle,ep,buf,n,got,o):
+        assert n==4096 and n>=len(self.report) and o is None and ep==0x81
+        self.events.append(("read",ep,n))
+        c.memmove(buf,self.report,len(self.report))
+        return self.set(got,h.u32,len(self.report))
+    def write(self,handle,ep,buf,n,sent,o):
+        assert ep==2 and o is None
+        self.writes.append(c.string_at(buf,n))
+        self.events.append(("write",ep,n))
+        return self.set(sent,h.u32,n)
+
+class Usb(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.out=Path(self.tmp.name).resolve()
+    def tearDown(self):
+        self.tmp.cleanup()
+    def run_link(self,link):
+        with redirect_stdout(io.StringIO()):
+            return link.receive(FAKE_PATH,self.out)
+    def test_exchange(self):
+        f=Fake()
+        path=self.run_link(f)
+        self.assertEqual(f.writes,[b"OP13-ACK/1\n"])
+        self.assertEqual(path.read_bytes(),FRAME.rstrip(b"\0"))
+        self.assertEqual(f.events[0][1],(FAKE_PATH,0xc0000000,3,None,3,0x40000000,None))
+        self.assertEqual(f.events[1:],[("policy",129,3,4,6000),("policy",2,3,4,6000),
+                                     ("read",129,4096),("write",2,11),("free",456),("close",123)])
+    def test_other_interface(self):
+        f=Fake()
+        for path in (FAKE_PATH[:-1],FAKE_PATH.replace("1209","1200"),FAKE_PATH+"\\",FAKE_PATH.replace("0001","0002")):
+            self.assertRaises(ValueError,f.receive,path,self.out)
+        self.assertEqual(f.events,[])
+    def test_io_error(self):
+        for step in ("init","interface","pipe","policy","read","write"):
+            f=Fake()
+            setattr(f,step,lambda *x:0)
+            self.assertRaises(OSError,self.run_link,f)
+            self.assertEqual(f.events[-1],("close",123))
+            if step!="init": self.assertEqual(f.events[-2],("free",456))
+            self.assertFalse(f.writes)
+    def test_no_ack_on_bad_packet(self):
+        for packet in (FRAME[:120],FRAME+b"\0",FRAME.replace(b"htt_probe ",b"dummy_log "),
+                       FRAME.replace(b"stage=",b"stage\0"),FRAME.replace(b"\nEND",b" END")):
+            f=Fake(packet)
+            self.assertRaises(ValueError,self.run_link,f)
+            self.assertFalse(f.writes)
+            self.assertEqual(f.events[-2:],[("free",456),("close",123)])
+        self.assertFalse(list(self.out.iterdir()))
+    def test_failed_persistence(self):
+        f=Fake()
+        with patch.object(h,"persist",side_effect=OSError("disk full")):
+            self.assertRaises(OSError,self.run_link,f)
+        self.assertFalse(f.writes)
+    def test_duplicate(self):
+        f=Mock()
+        f.interfaces.return_value=[FAKE_PATH]*2
+        with patch.object(h,"Link",return_value=f),redirect_stdout(io.StringIO()):
+            self.assertRaises(ValueError,h.listen,2)
+        f.receive.assert_not_called()
+    def test_device_constants(self):
+        self.assertEqual(b.PC_GUID,h.PC_GUID)
+        self.assertEqual(b.PID,1)
+        cpp=(b.SRC/"Link.cpp").read_text(encoding="utf-8")
+        self.assertIn(h.ACK.decode().replace("\n","\\n"),cpp)
+        self.assertIn(h.HEADER.decode().replace("\n","\\n"),cpp)
+        keys=re.search(r'allowed\[\]=\{(.+?)\};',cpp,re.S).group(1)
+        self.assertEqual(tuple(x.encode() for x in re.findall(r'"([^"]+)"',keys)),h.ALLOWED)
+    def test_descriptors(self):
+        desc,compat,prop=b.descriptors()
+        self.assertEqual((desc[:2],desc[4:8]),(b"\x09\x04",bytes((2,255,0,0))))
+        self.assertEqual(struct.unpack_from("<BBBBHB",desc,9),(7,5,0x81,2,512,0))
+        self.assertEqual(struct.unpack_from("<BBBBHB",desc,16),(7,5,2,2,512,0))
+        self.assertEqual(struct.unpack_from("<IHHB7xBB8s8s6x",compat),(len(compat),256,4,1,0,1,b"WINUSB\0\0",b"\0"*8))
+        self.assertEqual(struct.unpack_from("<IHHH",prop),(len(prop),256,5,1))
+        length,kind,n=struct.unpack_from("<IIH",prop,10)
+        self.assertEqual((length,kind),(len(prop)-10,7))
+        self.assertEqual(prop[20:20+n].decode("utf-16-le"),"DeviceInterfaceGUIDs\0")
+        size,=struct.unpack_from("<I",prop,20+n)
+        self.assertEqual(size,len(prop)-(24+n))
+        self.assertEqual(prop[24+n:].decode("utf-16-le"),h.PC_GUID+"\0\0")
+    def test_release(self):
+        out=b.OUT/"C1"
+        files={name:digest for digest,name in (line.split() for line in (out/"SHA256SUMS.txt").read_text().splitlines())}
+        self.assertEqual(files["ufx01000.sys"],b.UFX_HASH)
+        self.assertEqual(files["C1.exe"],"a95466a526f189356d9bb53ed64a51fae9a35614831b4ca3ddc2f75e3adf52fb")
+        self.assertEqual(b.sha(out/"C1.exe"),files["C1.exe"])
+        pe=b.pefile.PE(str(out/"C1.exe"))
+        self.assertEqual(pe.FILE_HEADER.Machine,0xaa64)
+        self.assertEqual(pe.OPTIONAL_HEADER.Subsystem,2)
+        entries={r.id:r.directory.entries[0].data.struct for t in pe.DIRECTORY_ENTRY_RESOURCE.entries
+                 if t.id==10 for r in t.directory.entries}
+        for n,name in enumerate(("ufx01000.sys","Op13Link.inf","Op13Link.cat"),201):
+            item=entries[n]
+            self.assertEqual(hashlib.sha256(pe.get_data(item.OffsetToData,item.Size)).hexdigest(),files[name])
+        pe.close()
+
+if __name__=="__main__":
+    unittest.main()

@@ -1,0 +1,32 @@
+; For the OP13 ACPI USB0 DWC3 only, temporary X: PE test. NEVER install on a PC.
+; Loaded from the guarded client after the USB dock has been disconnected.
+[Version]
+Signature="$WINDOWS NT$"
+Class=USBFunctionController
+ClassGuid={bbbe8734-08fa-4966-b6a6-4e5ad010cdd7}
+Provider=%Provider%
+DriverVer=12/01/2025,1.0.0.1
+CatalogFile=Op13Link.cat
+PnpLockdown=1
+
+[Manufacturer]
+%Provider%=OP13,NTarm64.10.0...26100
+
+[OP13.NTarm64.10.0...26100]
+%DESC%=OP13.UFX,ACPI\PNP0D10
+
+[OP13.UFX.NT]
+Include=ufxsynopsys.inf
+Needs=ufxsynopsys.Install.NT
+
+[OP13.UFX.NT.HW]
+Include=ufxsynopsys.inf
+Needs=ufxsynopsys.Install.NT.HW
+
+[OP13.UFX.NT.Services]
+Include=ufxsynopsys.inf
+Needs=ufxsynopsys.Install.NT.Services
+
+[Strings]
+Provider="OP13 WinPE Lab"
+DESC="OnePlus 13 - DWC3 USB device (PE test)"
