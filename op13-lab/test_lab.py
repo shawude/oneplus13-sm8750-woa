@@ -1,0 +1,141 @@
+"""Hardware-free checks of the WinPE report and temporary boot workflow."""
+import unittest
+from pathlib import Path
+import tempfile
+import contextlib
+import io
+import http.client
+import threading
+from unittest.mock import patch
+
+import boot_once as boot
+import collect
+import debug_pc
+
+class Fake:
+    def __init__(self,mode="fastboot",slot="a",model="PJZ110"):
+        self.mode,self.slot,self.model=mode,slot,model
+        self.calls=[]
+    def __call__(self,program,*args,**kw):
+        self.calls.append((program,*args))
+        if args==("devices",):
+            if program==boot.FB and self.mode=="fastboot":
+                return boot.SERIAL+"\tfastboot"
+            if program==boot.ADB and self.mode=="android":
+                return boot.SERIAL+"\tdevice"
+            return ""
+        if args[:2]!=("-s",boot.SERIAL):
+            raise AssertionError("Incorrect target")
+        if args[2:4]==("shell","getprop"):
+            return {"sys.boot_completed":"1", "ro.product.model":self.model,
+                    "ro.boot.slot_suffix":"_"+self.slot}[args[4]]
+        if args[2:]==("reboot","bootloader"):
+            self.mode="fastboot"
+            return ""
+        if args[2]=="getvar":
+            want=self.slot if args[3]=="current-slot" else boot.VARS[args[3]]
+            return f"{args[3]}: {want}\nFinished. Total time: 0.002s"
+        if args[2:]==("boot",str(boot.IMAGE)):
+            return "Booting            OKAY [  0.372s]\nFinished."
+        raise AssertionError("Unexpected command")
+    def writes(self):
+        return [t[3] for t in self.calls if len(t)>3 and t[3] not in ("getvar","shell")]
+
+class BootTests(unittest.TestCase):
+    def run_kit(self,fake,arm=True,android=True,**kw):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return boot.start(arm,android,5,call=fake,sleep=lambda _:None,**kw)
+    def test_image(self):
+        boot.ensure_image(boot.IMAGE)
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"other.img"
+            p.write_bytes(b"not v43")
+            self.assertRaises(RuntimeError,boot.ensure_image,p)
+    def test_device(self):
+        self.assertFalse(boot.has_device("notours\tfastboot","fastboot"))
+        self.assertFalse(boot.has_device(boot.SERIAL+"1\tfastboot","fastboot"))
+        self.assertFalse(boot.has_device(boot.SERIAL+"\tunauthorized","device"))
+        self.assertTrue(boot.has_device(boot.SERIAL+"\tfastboot","fastboot"))
+    def test_getvar(self):
+        self.assertTrue(boot.variable_ok("product","sun","(bootloader) product: sun\r\nFinished."))
+        self.assertFalse(boot.variable_ok("current-slot","a","current-slot: ab"))
+        self.assertFalse(boot.variable_ok("current-slot","a","current-slot: a\ncurrent-slot: b"))
+    def test_read_only_default(self):
+        for mode in ("android","fastboot"):
+            f=Fake(mode)
+            self.run_kit(f,False,False)
+            self.assertEqual(f.writes(),[])
+    def test_wrong_identity(self):
+        for f in [Fake("android","b"),Fake("fastboot","b"),Fake("android","a","Other")]:
+            self.assertRaises(RuntimeError,self.run_kit,f)
+            self.assertEqual(f.writes(),[])
+    def test_authorized_once(self):
+        for mode,commands in (("android",["reboot","boot"]),("fastboot",["boot"])):
+            f=Fake(mode)
+            self.assertIn("Booting OKAY",self.run_kit(f))
+            self.assertEqual(f.writes(),commands)
+    def test_hash_changed(self):
+        checks=iter((True,False))
+        def guard(_):
+            if not next(checks): raise RuntimeError("changed")
+        f=Fake()
+        self.assertRaises(RuntimeError,self.run_kit,f,verify=guard)
+        self.assertEqual(f.writes(),[])
+
+class ReportTests(unittest.TestCase):
+    def test_local_receiver(self):
+        with tempfile.TemporaryDirectory() as d,patch.object(collect,"LAN",Path(d)):
+            with debug_pc.lan.WifiSession(("127.0.0.1",0),Path(d)) as srv:
+                srv.allowed.clear()
+                srv.daemon_threads=False
+                worker=threading.Thread(target=srv.serve_forever,args=(0.05,))
+                worker.start()
+                try:
+                    def request(method,path,body=None):
+                        with contextlib.closing(http.client.HTTPConnection(*srv.server_address,timeout=3)) as c:
+                            c.request(method,path,body)
+                            r=c.getresponse()
+                            return (r.status,r.read())
+                    with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+                        self.assertEqual(request("GET","/op13-ready"),(200,b"OP13-WIFI/1\n"))
+                        self.assertEqual(request("GET","/run.cmd")[0],404)
+                        self.assertEqual(request("POST","/report",b"not a report")[0],400)
+                        self.assertIsNone(debug_pc.newest())
+                        raw=collect.HEADER+b" Lab ===\nRESULT: host_test\n"
+                        self.assertEqual(request("POST","/report",raw),(200,b"OK\n"))
+                        self.assertEqual(debug_pc.newest().read_bytes(),raw)
+                        self.assertEqual((Path(d)/"last_report.txt").read_bytes(),raw)
+                finally:
+                    srv.shutdown()
+                    worker.join(timeout=3)
+    def test_observed(self):
+        def summary(name):
+            return "\n".join(collect.summary(collect.read_only(collect.LAN/"reports"/name)))
+        self.assertIn("WARNING:",summary("20261214-011005-864546.bin"))
+        s=summary("20261214-011519-484440.bin")
+        self.assertNotIn("WARNING:",s)
+        self.assertIn("Last matched CE3 sample: 2a_macbuf161",s)
+        self.assertIn("2b_macbuf169 (rc=0 credit=0 hp=64 tp=60)",s)
+    def test_htt(self):
+        sample=(b"htt_sample ring=160 sel=0 ce=4 hp=16 tp=16 initial=12 early=12 cr=2\n"
+                b"htt_sample ring=169 sel=1 ce=4 hp=44 tp=20 initial=20 early=20 cr=2\n"
+                b"[wifi] bss PRIVATE\n")
+        s="\n".join(collect.summary(sample))
+        self.assertIn("CE4 filter 169",s)
+        self.assertIn("1 HTT sample(s) caught up",s)
+        self.assertNotIn("PRIVATE",s)
+    def test_import(self):
+        with tempfile.TemporaryDirectory() as d,patch.object(collect,"LAN",Path(d)):
+            p=Path(d)/"20261214-011519-123-aabbccdd.txt"
+            p.write_bytes(b"not a report")
+            self.assertIsNone(collect.copy_report(p))
+            p.write_bytes(collect.HEADER+b" Lab ===\nRESULT: ok")
+            with contextlib.redirect_stdout(io.StringIO()):
+                target=collect.copy_report(p)
+            self.assertEqual(target.read_bytes(),p.read_bytes())
+            self.assertIsNone(collect.copy_report(p))
+            p.write_bytes(b"x"*(collect.LIMIT+1))
+            self.assertRaises(ValueError,collect.copy_report,p)
+
+if __name__=="__main__":
+    unittest.main()
