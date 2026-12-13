@@ -26,7 +26,11 @@ static const WCHAR controllerId[]=L"ACPI\\PNP0D10";
 static const WCHAR title[]=L"一加 13   /   USB-C 直连测试   " APP_TAG;
 static const WCHAR ufxpath[]=L"X:\\Windows\\System32\\drivers\\ufx01000.sys";
 static const WCHAR infpath[]=L"X:\\OP13-Link-" APP_TAG L"\\Op13Link.inf";
-static HWND frame,phase,body,foot,button,badge;
+static HWND frame,phase,body,foot,button,badge,recover;
+static const WCHAR hostInf[]=L"X:\\Windows\\INF\\usbxhci.inf";
+static const WCHAR kmdfKey[]=L"SYSTEM\\CurrentControlSet\\Control\\Wdf\\Kmdf";
+static const WCHAR ufxVersion[]=L"UFX\\Versions\\1\\1";
+static bool offeredRecovery=false;
 static HFONT largeFont,bodyFont,smallFont;
 static HBRUSH background;
 static bool active,ended;
@@ -107,7 +111,8 @@ static void show(const WCHAR *a,const WCHAR *b,const WCHAR *c){
 }
 static bool fail(const WCHAR *what,DWORD code){
     WCHAR line[300];wsprintfW(line,L"%s　·　0x%08X",what,code);resultCode=code;
-    show(L"本轮已停止",line,L"拍下这一屏即可。重启回原 v43 可恢复 USB 主机模式。");return false;
+    show(L"本轮已停止",line,offeredRecovery?L"请拍下本屏。拔掉数据线后，可点「恢复扩展坞」。":
+         L"请拍下这一屏。若已停止识别扩展坞，可重新引导 v43。");return false;
 }
 static bool writeVerified(const Payload& e,const WCHAR *path){
     const BYTE *data=resource(e);
@@ -181,6 +186,54 @@ static bool put(HKEY k,const WCHAR *name,DWORD type,const void *value,DWORD leng
 }
 static bool num(HKEY k,const WCHAR *name,DWORD n){return put(k,name,REG_DWORD,&n,sizeof(n));}
 static bool str(HKEY k,const WCHAR *name,const WCHAR *v){return put(k,name,REG_SZ,v,(lstrlenW(v)+1)*2);}
+// UFX is a KMDF class extension. SCM registration alone leaves
+// DriverEntry with STATUS_OBJECT_NAME_NOT_FOUND on this PE (C1: code 37).
+static bool kmdfMapping(bool create){
+    if(!runningFromRAM||!isTargetPE()){err=ERROR_BAD_ENVIRONMENT;return false;}
+    HKEY k={};
+    err=RegOpenKeyExW(HKEY_LOCAL_MACHINE,kmdfKey,0,KEY_READ|(create?KEY_CREATE_SUB_KEY:0),&k);
+    if(err)return false;
+    static const WCHAR *parts[]={L"UFX",L"Versions",L"1",L"1"};
+    for(unsigned i=0;i<ARRAYSIZE(parts);i++){
+        HKEY child{};
+        if(create){
+            REGSAM access=KEY_READ|(i==3?KEY_SET_VALUE:KEY_CREATE_SUB_KEY);
+            err=RegCreateKeyExW(k,parts[i],0,nullptr,REG_OPTION_VOLATILE,access,nullptr,&child,nullptr);
+        }else err=RegOpenKeyExW(k,parts[i],0,KEY_READ,&child);
+        RegCloseKey(k);
+        if(err)return false;
+        k=child;
+    }
+    WCHAR value[64]={}; DWORD bytes=sizeof(value);
+    err=RegGetValueW(k,nullptr,L"Service",RRF_RT_REG_SZ,nullptr,value,&bytes);
+    if(err==ERROR_FILE_NOT_FOUND&&create) {
+        str(k,L"Service",L"Ufx01000");
+        if(!err){
+            bytes=sizeof(value);
+            err=RegGetValueW(k,nullptr,L"Service",RRF_RT_REG_SZ,nullptr,value,&bytes);
+        }
+    }
+    RegCloseKey(k);
+    if(!err&&(bytes!=sizeof(L"Ufx01000")||lstrcmpiW(value,L"Ufx01000")))err=ERROR_INVALID_DATA;
+    logline(ufxVersion,err);
+    return !err;
+}
+static bool configMatch(HKEY root){
+    WCHAR owner[32]={},which[48]={},guid[64]={};DWORD sz=sizeof(owner),len=sizeof(which),g=sizeof(guid);
+    DWORD vid=0,pid=0,size=sizeof(vid);
+    BYTE blob[sizeof(usbDescriptor)]={};DWORD blen=sizeof(blob);
+    static const WCHAR path[]=L"Interfaces\\GENERICUSBFN";
+    return !RegGetValueW(root,nullptr,L"OP13LabPrepared",RRF_RT_REG_SZ,nullptr,owner,&sz)&&
+            (!lstrcmpW(owner,APP_TAG)||!lstrcmpW(owner,L"C1")||!lstrcmpW(owner,L"C2"))&&
+            !RegGetValueW(root,nullptr,L"CurrentConfiguration",RRF_RT_REG_SZ,nullptr,which,&len)&&
+            !lstrcmpW(which,L"OP13Lab")&&
+            !RegGetValueW(root,nullptr,L"idVendor",RRF_RT_REG_DWORD,nullptr,&vid,&size)&&vid==0x1209&&
+            !RegGetValueW(root,nullptr,L"idProduct",RRF_RT_REG_DWORD,nullptr,&pid,&size)&&pid==testPid&&
+            !RegGetValueW(root,path,L"InterfaceGUID",RRF_RT_REG_SZ,nullptr,guid,&g)&&
+            !lstrcmpiW(guid,DEV_GUID)&&
+            !RegGetValueW(root,path,L"InterfaceDescriptor",RRF_RT_REG_BINARY,nullptr,blob,&blen)&&
+            blen==sizeof(blob)&&match(blob,usbDescriptor,blen);
+}
 static bool configure(){
     if(!runningFromRAM||!isTargetPE()){err=ERROR_BAD_ENVIRONMENT;return false;}
     HKEY root{},iface{},cfg{};DWORD disposition=0;
@@ -190,10 +243,7 @@ static bool configure(){
     if(disposition!=REG_CREATED_NEW_KEY){
         // A second attempt in the same RAM disk may follow a failed PnP start.
         // Never edit an unknown existing USBFN tree, including one from another tool.
-        WCHAR owner[32]={},which[48]={};DWORD sz=sizeof(owner),len=sizeof(which);
-        bool ours=!RegGetValueW(root,nullptr,L"OP13LabPrepared",RRF_RT_REG_SZ,nullptr,owner,&sz)&&
-                  !lstrcmpW(owner,APP_TAG)&&!RegGetValueW(root,nullptr,L"CurrentConfiguration",
-                  RRF_RT_REG_SZ,nullptr,which,&len)&&!lstrcmpW(which,L"OP13Lab");
+        bool ours=configMatch(root);
         RegCloseKey(root);err=ours?ERROR_SUCCESS:ERROR_ALREADY_EXISTS;return ours;
     }
     static const WCHAR *subkeys[]={L"Interfaces",L"Configurations"};
@@ -218,7 +268,9 @@ static bool configure(){
         num(root,L"iSerialNumber",0)&&str(root,L"ManufacturerString",L"OP13 WinPE Lab")&&
         str(root,L"ProductString",L"OP13 Link " APP_TAG)&&str(root,L"CurrentConfiguration",L"OP13Lab")&&
         str(root,L"OP13LabPrepared",APP_TAG);
-    if(cfg) RegCloseKey(cfg);if(iface) RegCloseKey(iface);RegCloseKey(root);
+    if(cfg) RegCloseKey(cfg);if(iface) RegCloseKey(iface);
+    if(ok && !configMatch(root)){ok=false;err=ERROR_INVALID_DATA;}
+    RegCloseKey(root);
     return ok;
 }
 static BYTE tx[4095],ack[1024]; // always end on a short USB packet
@@ -309,7 +361,7 @@ static bool listen(HANDLE h){
     err=ioctl(h,IOCTL_GENERICUSBFN_ACTIVATE_USB_BUS,nullptr,0,nullptr,0,nullptr,12000);
     if(err)return fail(L"U4 · 激活 USB 总线",err);
     show(L"现在用数据线直连电脑",L"请直连电脑 USB 口，不经过扩展坞。",L"等待 USB 连接和 WinUSB 枚举，最长 120 秒。");
-    USBFN_BUS_SPEED speed=UsbfnBusSpeedHigh;
+    USBFN_BUS_SPEED speed=UsbfnBusSpeedMaximum;
     ULONGLONG end=GetTickCount64()+120000;
     USBFN_EVENT last=UsbfnEventMinimum;
     while(GetTickCount64()<end) {
@@ -323,7 +375,8 @@ static bool listen(HANDLE h){
         logline(L"bus event",last);
         if(last==UsbfnEventDetach||last==UsbfnEventUnConfigured) continue;
         if(last==UsbfnEventAttach||last==UsbfnEventReset){
-            if(last==UsbfnEventReset&&event.u.BusSpeed<UsbfnBusSpeedMaximum) speed=event.u.BusSpeed;
+            if(last==UsbfnEventReset&&got>=sizeof(USBFN_EVENT)+sizeof(USBFN_BUS_SPEED)&&
+               event.u.BusSpeed<UsbfnBusSpeedMaximum) speed=event.u.BusSpeed;
             show(L"收到 USB 连接事件",L"请保持数据线连接，等待电脑分配接口。",L"未写入手机分区。");
         }
         if(last==UsbfnEventSetupPacket){
@@ -338,7 +391,10 @@ static bool listen(HANDLE h){
             return exchange(h);
         }
     }
-    return fail(L"U5 · 等待超时，末次事件",last);
+    wchar_t note[180];
+    wsprintfW(note,L"U5 · 120 秒未完成配置\r\n末次事件 %u　速率代码 %u　HS 端点 %u",
+              (unsigned)last,(unsigned)speed,classes.HighSpeedClassInterface.PipeCount);
+    return fail(note,WAIT_TIMEOUT);
 }
 static ULONG problemStatus(const WCHAR *instance){
     static const DEVPROPKEY key={{0x4340a6c5,0x93fa,0x4706,{0x97,0x2c,0x7b,0x64,0x80,0x08,0xa5,0xa7}},12};
@@ -350,6 +406,7 @@ static ULONG problemStatus(const WCHAR *instance){
 static bool tryLink(){
     WCHAR svc[64]={};ULONG problem=0;
     if(!scanPnp(true,svc,&problem))return fail(L"P0 · 检查板型及下游设备",err);
+    if(!lstrcmpiW(svc,L"ufxsynopsys"))offeredRecovery=true;
     if(!serviceOK(L"Op13TouchLive"))return fail(L"P0 · 请先确认触控驱动已启动",ERROR_SERVICE_NOT_ACTIVE);
     if(lstrcmpiW(svc,L"USBXHCI") && lstrcmpiW(svc,L"ufxsynopsys"))return fail(L"P0 · 控制器不符",ERROR_BAD_DRIVER);
     if(problem)return fail(L"P0 · 原始控制器异常",problem);
@@ -363,12 +420,15 @@ static bool tryLink(){
             WCHAR dest[MAX_PATH];wsprintfW(dest,L"%s\\%s",dir,p.name);
             if(!writeVerified(p,p.id==201?ufxpath:dest))return fail(L"P2 · X: 文件",err);
         }
+        if(!fileOK(hostInf,hostInfHash))return fail(L"P2 · 主机恢复文件不同",ERROR_CRC);
         if(!ensureService())return fail(L"P3 · UFX 服务",err);
+        if(!kmdfMapping(true)||!kmdfMapping(false))return fail(L"P3K · KMDF 版本映射",err);
         if(!configure())return fail(L"P4 · USBFN 配置",err);
         if(!scanPnp(true,svc,&problem)||lstrcmpiW(svc,L"USBXHCI")||problem)return fail(L"P5 · 设备状态已变",err);
         show(L"正在切换 USB 角色",L"仅本轮 PE 切换，扩展坞会暂时停用。",L"请保持 USB-C 口空置。");
         if(WaitForSingleObject(stopEvent,0)!=WAIT_TIMEOUT)return fail(L"P5 · 本轮取消",ERROR_CANCELLED);
         BOOL reboot=FALSE;
+        offeredRecovery=true;
         BOOL ok=UpdateDriverForPlugAndPlayDevicesW(nullptr,controllerId,infpath,
                     INSTALLFLAG_FORCE|INSTALLFLAG_NONINTERACTIVE,&reboot);
         DWORD installError=ok?0:GetLastError();
@@ -385,9 +445,10 @@ static bool tryLink(){
         }
         if(reboot)return fail(L"P7 · 系统要求重启，未执行",ERROR_SUCCESS_REBOOT_REQUIRED);
     }
+    offeredRecovery=true;
     show(L"等待设备端接口",L"检查 DWC3 控制器及 USBFN 子设备。",L"先不要插数据线，等出现直连提示。");
     DWORD finalStatus=0; ULONG lastProblem=0;
-    bool child=false; ULONG childStatus=0;
+    bool child=false; ULONG childStatus=0,previous=0,steady=0;
     for (int i=0;i<45;++i){
         if(WaitForSingleObject(stopEvent,600)!=WAIT_TIMEOUT)return fail(L"U1 · 本轮取消",ERROR_CANCELLED);
         ULONG len=ARRAYSIZE(devPath); devPath[0]=0;
@@ -396,18 +457,28 @@ static bool tryLink(){
         devPath[0]=0;
         if(scanPnp(false,svc,&problem)){
             finalStatus=!lstrcmpiW(svc,L"ufxsynopsys")?1:2;
-            lastProblem=problem;
+            lastProblem=problem;child=false;childStatus=0;
             for(WCHAR *p=ids;*p;p+=lstrlenW(p)+1) if(starts(p,L"USBFN\\GENERICUSBFN\\")){
                 DEVINST d;ULONG dn,pr;
                 child=true;
                 if (!CM_Locate_DevNodeW(&d,p,0)&&!CM_Get_DevNode_Status(&dn,&pr,d,0)&&pr){lastProblem=pr;childStatus=problemStatus(p);break;}
             }
+            if(lastProblem && previous==lastProblem)++steady;else steady=0;
+            previous=lastProblem;
+            if(steady>=10 && (lastProblem==10||lastProblem==37||lastProblem==39||lastProblem==52))break;
         }
     }
     if(!devPath[0]){
         WCHAR msg[260];wsprintfW(msg,L"U1 · %s　子设备 %s　代码 %u",
                    finalStatus==1?L"UFX":finalStatus==2?L"主机模式":L"缺控制器",child?L"有":L"无",lastProblem);
-        return fail(msg,childStatus?childStatus:problemStatus(controller));
+        DWORD status=childStatus?childStatus:problemStatus(controller);
+        WCHAR detail[320];
+        wsprintfW(detail,L"%s　·　0x%08X\r\nKMDF %s　Ufx01000 %s　Synopsys %s　Fn %s",msg,status,
+            kmdfMapping(false)?L"有":L"无",serviceOK(L"Ufx01000")?L"开":L"停",
+            serviceOK(L"ufxsynopsys")?L"开":L"停",serviceOK(L"genericusbfn")?L"开":L"停");
+        resultCode=status;
+        show(L"未生成 USB 通信接口",detail,L"请拍下本屏，保持 USB 口空置，可点「恢复扩展坞」。");
+        return false;
     }
     HANDLE h=CreateFileW(devPath,GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,
                        nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr);
@@ -420,7 +491,7 @@ static bool tryLink(){
 
 #ifdef HOST_TEST
 static DWORD selfTest(){
-    if(isTargetPE()||runningFromRAM) return 1;
+    if(isTargetPE()||runningFromRAM||kmdfMapping(true)||kmdfMapping(false)||configure()||ensureService())return 1;
     for (auto &e:payloads) if(!resource(e))return 2;
     if(sizeof(usbDescriptor)!=23||sizeof(osCompat)!=40||sizeof(osExt)!=146||
        !match(osCompat+18,(const BYTE*)"WINUSB",6))return 3;
@@ -475,7 +546,45 @@ static HWND label(const WCHAR *text,int y,int h,HFONT font){
                         frame,nullptr,app,nullptr);
     SendMessageW(item,WM_SETFONT,(WPARAM)font,TRUE);return item;
 }
-static constexpr UINT readyRetry=WM_APP+4;
+static constexpr UINT readyRetry=WM_APP+4,restored=WM_APP+5;
+static bool inRecovery=false;
+static bool restoreHost(){
+    WCHAR svc[64]={};ULONG problem=0;
+    if(!runningFromRAM||!isTargetPE()||!offeredRecovery)return fail(L"R0 · 环境不符",ERROR_BAD_ENVIRONMENT);
+    if(!scanPnp(true,svc,&problem))return fail(L"R0 · 请拔掉 USB 外设",err);
+    if(lstrcmpiW(svc,L"ufxsynopsys")&&lstrcmpiW(svc,L"USBXHCI"))return fail(L"R0 · 非本轮驱动",ERROR_BAD_DRIVER);
+    if(!fileOK(hostInf,hostInfHash))return fail(L"R1 · 主机驱动校验",ERROR_CRC);
+    show(L"正在恢复原来的主机模式",L"正在核对微软 USBXHCI 控制器及根集线器。",L"保持 USB 口空置，等恢复完成再接扩展坞。");
+    if(lstrcmpiW(svc,L"USBXHCI")||problem){
+        BOOL reboot=FALSE;
+        if(!UpdateDriverForPlugAndPlayDevicesW(nullptr,controllerId,hostInf,
+                          INSTALLFLAG_FORCE|INSTALLFLAG_NONINTERACTIVE,&reboot)){
+            DWORD code=GetLastError();
+            logline(L"recover inbox INF",code);
+            return fail(L"R2 · 恢复主机，请重新引导 v43",code);
+        }
+        if(reboot)return fail(L"R2 · 请重新引导 v43",ERROR_SUCCESS_REBOOT_REQUIRED);
+    }
+    for(int i=0;i<32;i++){
+        Sleep(500);
+        if(!scanPnp(false,svc,&problem)||lstrcmpiW(svc,L"USBXHCI")||problem)continue;
+        for(WCHAR *p=ids;*p;p+=lstrlenW(p)+1){
+            if(!starts(p,L"USB\\ROOT_HUB30\\"))continue;
+            ULONG status=0,bad=0;DEVINST hub;
+            if(!CM_Locate_DevNodeW(&hub,p,0)&&!CM_Get_DevNode_Status(&status,&bad,hub,0)&&
+               !bad && (status&DN_STARTED)){
+                show(L"USB 主机及根集线器已启动",L"现在可插上带供电的扩展坞，检查 U 盘。",L"若外设仍未出现，请保存工作并重新引导 v43。");
+                return true;
+            }
+        }
+    }
+    return fail(L"R3 · 恢复未确认，请重新引导 v43",problem?problem:WAIT_TIMEOUT);
+}
+static DWORD WINAPI recoverWorker(void*){
+    bool ok=restoreHost();
+    logline(ok?L"host root hub ready":L"host recovery unconfirmed",ok?0:resultCode);
+    PostMessageW(frame,restored,ok,0);return 0;
+}
 static DWORD WINAPI worker(void*){
     ULONG problem=0;WCHAR svc[64]={};
     if(!scanPnp(true,svc,&problem)&&err==ERROR_BUSY){
@@ -496,21 +605,41 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
         return (LRESULT)background;
     }
     case WM_COMMAND:
+        if(LOWORD(wp)==2&&!active&&offeredRecovery){
+            if(MessageBoxW(w,L"请拔掉数据线和扩展坞，确认手机 USB-C 口空置。\r\n现在恢复原来的 USB 主机驱动？",
+                title,MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES)return 0;
+            active=true;inRecovery=true;
+            EnableWindow(recover,FALSE);EnableWindow(button,FALSE);
+            HANDLE thread=CreateThread(nullptr,0,recoverWorker,nullptr,0,nullptr);
+            if(thread)CloseHandle(thread);
+            else {active=false;inRecovery=false;EnableWindow(recover,TRUE);EnableWindow(button,TRUE);}
+            return 0;
+        }
         if(LOWORD(wp)==1 && !active){
             if(ended){DestroyWindow(w);return 0;}
-            active=true;EnableWindow(button,FALSE);SetWindowTextW(button,L"正在检测");
+            active=true;EnableWindow(button,FALSE);EnableWindow(recover,FALSE);SetWindowTextW(button,L"正在检测");
             ResetEvent(stopEvent);
             HANDLE thread=CreateThread(nullptr,0,worker,nullptr,0,nullptr);
             if(thread)CloseHandle(thread);
             else {active=false;EnableWindow(button,TRUE);SetWindowTextW(button,L"重试");}
         }
         return 0;
+    case restored:
+        active=false;inRecovery=false;ended=true;offeredRecovery=false;
+        ShowWindow(recover,SW_HIDE);EnableWindow(button,TRUE);
+        MoveWindow(button,px(32),px(297),px(576),px(56),TRUE);
+        SetWindowTextW(button,L"完成并关闭");SetFocus(button);return 0;
     case readyRetry:
     case complete:
         active=false;ended=msg==complete&&!wp;EnableWindow(button,TRUE);
         SetWindowTextW(button,ended?L"完成并关闭":msg==complete?L"再次发送报告":L"切换到直连模式");
+        if(offeredRecovery){
+            MoveWindow(button,px(32),px(297),px(278),px(56),TRUE);
+            ShowWindow(recover,SW_SHOW);EnableWindow(recover,TRUE);
+        }
         SetFocus(button);return 0;
     case WM_CLOSE:
+        if(inRecovery)return 0;
         if(active){
             if(MessageBoxW(w,L"停止等待连接？如正在切换驱动，会先等切换结束。",title,
                            MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES)SetEvent(stopEvent);
@@ -544,6 +673,9 @@ static int gui(){
     button=CreateWindowExW(0,L"BUTTON",L"切换到直连模式",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_DEFPUSHBUTTON,
                          px(32),px(297),px(576),px(56),frame,(HMENU)1,app,nullptr);
     SendMessageW(button,WM_SETFONT,(WPARAM)bodyFont,TRUE);
+    recover=CreateWindowExW(0,L"BUTTON",L"恢复扩展坞",WS_CHILD|WS_TABSTOP|BS_PUSHBUTTON,
+                px(330),px(297),px(278),px(56),frame,(HMENU)2,app,nullptr);
+    SendMessageW(recover,WM_SETFONT,(WPARAM)bodyFont,TRUE);
     ShowWindow(frame,SW_SHOWNORMAL);UpdateWindow(frame);SetFocus(button);
     MSG m;while(GetMessageW(&m,nullptr,0,0)>0)if(!IsDialogMessageW(frame,&m)){TranslateMessage(&m);DispatchMessageW(&m);}
     return 0;

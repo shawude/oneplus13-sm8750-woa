@@ -17,7 +17,7 @@ def inspect_hive(path):
     cs="ControlSet%03d"%hive.open("Select").value("Default").value()
     for item in (r"Services\ufx01000",r"Services\ufxsynopsys",r"Services\QcUsbFnSSFilter",
                  r"Services\genericusbfn",r"Services\USBXHCI",r"Services\UrsSynopsys",
-                 r"Services\urscx01000",r"Control\USBFN"):
+                 r"Services\urscx01000",r"Control\Wdf\Kmdf\UFX\Versions\1\1",r"Control\USBFN"):
         try:
             key=hive.open(cs+"\\"+item)
         except Registry.RegistryKeyNotFoundException:
@@ -25,7 +25,7 @@ def inspect_hive(path):
             continue
         print(" ",item)
         for value in key.values():
-            if value.name() in ("ImagePath","Group","Start","Type","ErrorControl","DependOnService","CurrentConfiguration"):
+            if value.name() in ("ImagePath","Group","Start","Type","ErrorControl","DependOnService","CurrentConfiguration","Service"):
                 print("   ",value.name(),str(value.value())[:240])
 
 def check_imports(file):

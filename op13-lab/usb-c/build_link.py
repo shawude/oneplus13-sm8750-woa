@@ -22,6 +22,8 @@ UFX_HASH="f8a4385efe96d6ef59a5e89fc92ab40d9a8e165e01675edc3217481283197d39"
 SYN_HASH="52c46b6567d590c3d7e370d7730eaa869d77ad421373560cd1315c524d8749c1"
 DEV_GUID='{3F8F854C-0D31-48A2-91E6-4852C6291E09}'
 PC_GUID='{81084C64-041B-472D-9D85-834F35F8614D}'
+HOST_INF_HASH='14d3c370fa4e19ff441b26e6f86f353a657df8ea524bf9c62d36052292bc5a7f'
+C1_CAT_HASH='d8dd8421d96bc3d795cb7669caab4956d5263277c03608e637537e6804140efc'
 PID=1  # 1209:0001 is a private testing ID, not unique. Not for redistribution.
 
 def require(test,message):
@@ -62,10 +64,14 @@ def prepare(folder,cert):
         sp.run([WDK/"bin"/VER/"x86/Inf2Cat.exe",f"/driver:{package}","/os:10_GE_ARM64"],check=True)
         sp.run([sign,"sign","/fd","SHA256","/sha1",cert,cat],check=True)
     require(cat.is_file() and inf.read_bytes()==content,"Use --test-cert with your existing PE test signer")
+    if not cert:
+        require(sha(cat)==C1_CAT_HASH,"Unexpected package; check the test signature")
+    require(sha(OUT/"usb-pe/usbxhci.inf")==HOST_INF_HASH,"Wrong PE recovery INF")
     paths=[UFX,inf,cat]
     header=[f'#define APP_TAG L"{folder.name}"',f'#define DEV_GUID L"{DEV_GUID}"',
             f'static const GUID deviceGuid={pack_id(DEV_GUID)};',
             'static const BYTE synHash[32]={'+array(bytes.fromhex(SYN_HASH))+'};',
+            'static const BYTE hostInfHash[32]={'+array(bytes.fromhex(HOST_INF_HASH))+'};',
             'static const WORD testPid='+str(PID)+';']
     for title,data in zip(['usbDescriptor','osCompat','osExt'],descriptors()):
         header.append(f'static const BYTE {title}[]={{'+array(data)+'};')
@@ -83,7 +89,7 @@ def prepare(folder,cert):
 def build(folder,arch,paths):
     inc=WIN/'Include'/VER
     target='x86_64' if arch=='x64' else 'aarch64'
-    opts=['-DHOST_TEST'] if arch=='x64' else []
+    opts=['-DHOST_TEST','-Wno-unused-variable','-Wno-unused-const-variable','-Wno-unused-function','-Wno-unused-but-set-global'] if arch=='x64' else []
     for h in (folder,VC,inc/'ucrt',inc/'um',inc/'shared'): opts+=['-isystem',h]
     obj=folder/(arch+'.obj')
     sp.run([CLANG/'clang++.exe','--target='+target+'-pc-windows-msvc','-std=c++17',
@@ -92,7 +98,7 @@ def build(folder,arch,paths):
             '-D_WIN32_WINNT=0x0A00','-DNTDDI_VERSION=0x0A00000C',*opts,'-c',SRC/'Link.cpp','-o',obj],cwd=folder,check=True)
     exe=folder/(folder.name+'.exe' if arch=='arm64' else 'link-test.exe')
     sp.run([CLANG/'lld-link.exe','/entry:entry','/nodefaultlib','/subsystem:windows,6.02',
-            '/dynamicbase','/nxcompat','/opt:ref','/opt:icf','/machine:'+arch,
+            '/dynamicbase','/nxcompat','/timestamp:0','/opt:ref','/opt:icf','/machine:'+arch,
             '/libpath:'+str(WIN/'Lib'/VER/'um'/arch),obj,'link_payload.res','kernel32.lib','user32.lib',
             'advapi32.lib','bcrypt.lib','cfgmgr32.lib','newdev.lib','setupapi.lib','gdi32.lib',
             '/out:'+str(exe)],cwd=folder,check=True)
@@ -126,10 +132,15 @@ def build(folder,arch,paths):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--test-cert',help="Only signs the new device INF catalog, not the Microsoft SYS")
-    p.add_argument('--tag',default='C1')
+    p.add_argument('--tag',default='C2')
     a=p.parse_args()
     require(re.fullmatch('C[0-9]{1,2}[A-Z]?',a.tag),"Invalid release tag")
     out=OUT/a.tag
+    require(not (out/'source').exists(),"Published release is frozen; use a new --tag")
     out.mkdir(exist_ok=True)
+    if not a.test_cert and not (out/'package').exists():
+        (out/'package').mkdir()
+        for filename in ('Op13Link.inf','Op13Link.cat'):
+            shutil.copyfile(OUT/'C1/package'/filename,out/'package'/filename)
     selected=prepare(out,a.test_cert)
     for arch in ('x64','arm64'): build(out,arch,selected)
