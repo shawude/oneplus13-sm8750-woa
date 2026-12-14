@@ -1,11 +1,11 @@
-"""C2 USB event / short-packet replays via two standard pipes, no device access."""
+"""C4 USB event / short-packet replays via two standard pipes, no device access."""
 from pathlib import Path
 import tempfile
 import subprocess as sp
 import pefile
 import build_link as b
 import host_link as h
-from test_pe_logic import take, RELEASE
+from test_pe_logic import take, RELEASE, CLIENT
 
 def cases():
     # Never send stored log bytes to real USB or the network.
@@ -19,7 +19,7 @@ def cases():
         if not file.is_file() or file.is_symlink() or file.stat().st_size>270000: continue
         yield file.name,file.read_bytes()
 def main():
-    client=(RELEASE/'source/Link.cpp').read_text("utf-8")
+    client=CLIENT.read_text("utf-8")
     source="\n".join(take(client,start,end) for start,end in [
         ("static bool match(","static bool starts("),
         ("static BYTE tx[","static HANDLE stopEvent;"),
@@ -30,7 +30,7 @@ def main():
         b.require(root.resolve().parent==b.OUT,"Wrong test folder")
         (root/"transport.inl").write_text(source,encoding="utf-8")
         inc=b.WIN/'Include'/b.VER
-        flags=[]
+        flags=["-DCOUNTS_IN_ERRORS"] if "U7A" in client else []
         for item in (root,b.VC,inc/'ucrt',inc/'um',inc/'shared'): flags+=['-isystem',item]
         sp.run([b.CLANG/'clang++.exe','--target=x86_64-pc-windows-msvc','-std=c++17','-O2',
                 '-ffreestanding','-fno-builtin','-fno-stack-protector','-fno-exceptions','-fno-rtti',

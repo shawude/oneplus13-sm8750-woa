@@ -109,7 +109,8 @@ static LONG mockGet(HKEY h,const WCHAR *path,const WCHAR *name,DWORD flags,DWORD
     Node *key=locate(h,path);
     Value *v=key?lookup(key,name):nullptr;
     if(!v)return ERROR_FILE_NOT_FOUND;
-    DWORD must=v->type==REG_SZ?RRF_RT_REG_SZ:v->type==REG_DWORD?RRF_RT_REG_DWORD:RRF_RT_REG_BINARY;
+    DWORD must=v->type==REG_SZ?RRF_RT_REG_SZ:v->type==REG_DWORD?RRF_RT_REG_DWORD:
+               v->type==REG_MULTI_SZ?RRF_RT_REG_MULTI_SZ:RRF_RT_REG_BINARY;
     if(flags!=must)return ERROR_UNSUPPORTED_TYPE;
     if(*len<v->size)return ERROR_MORE_DATA;
     *len=v->size;memcpy(data,v->data,*len);return 0;
@@ -137,16 +138,55 @@ extern "C" __declspec(noreturn) void entry(){
     service->data[0]='U';
     CHECK(configure());
     Node *cfg=locate(HKEY_LOCAL_MACHINE,L"SYSTEM\\CurrentControlSet\\Control\\USBFN");
-    CHECK(cfg&&configMatch((HKEY)cfg));
+    CHECK(cfg&&configMatch((HKEY)cfg)&&defaultsMatch((HKEY)cfg)&&prepared());
+    Node *def=locate((HKEY)cfg,L"Default"),*defCfg=locate((HKEY)cfg,L"Configurations\\Default");
+    Node *named=locate((HKEY)cfg,L"Configurations\\OP13Lab");
+    CHECK(def&&defCfg&&named&&def==nodes+nNodes-2&&defCfg==nodes+nNodes-1);
+    CHECK(lookup(def,L"bcdDevice")&&lookup(def,L"bDeviceClass")&&
+          lookup(def,L"bDeviceProtocol")&&lookup(def,L"bDeviceSubClass"));
+    for(Node *key=named;;key=defCfg){
+        auto list=lookup(key,L"InterfaceList");
+        CHECK(list&&list->type==REG_MULTI_SZ&&list->size==sizeof(L"GENERICUSBFN\0"));
+        CHECK(match(list->data,(const BYTE*)L"GENERICUSBFN\0",list->size));
+        CHECK(lookup(key,L"MSOSCompatIdDescriptor")->size==40);
+        if(key==defCfg)break;
+    }
     unsigned start=writes;
     CHECK(configure()&&writes==start);
     auto owner=lookup(cfg,L"OP13LabPrepared");
-    CHECK(owner&&owner->size==sizeof(L"C2"));
-    owner->data[2]='1';
-    CHECK(configure()&&writes==start);
+    auto product=lookup(cfg,L"ProductString");
+    CHECK(owner&&owner->size==sizeof(L"C4")&&product&&product->size==sizeof(L"OP13 Link C4"));
+    auto names=lookup(named,L"InterfaceList");
+    auto defList=lookup(defCfg,L"InterfaceList");
+    defList->data[0]^=1;
+    CHECK(!prepared()&&!configure()&&writes==start);
+    defList->data[0]^=1;
+    // Remove the two new branches to replay each earlier RAM-disk layout.
+    // The already running controller must never be silently "upgraded".
+    for(BYTE tag='1';tag<='3';++tag){
+        nNodes-=2;nValues-=6;
+        owner->data[2]=tag;
+        product->data[sizeof(L"OP13 Link C4")-4]=tag;
+        CHECK(!prepared()&&err==ERROR_NOT_READY&&writes==start);
+        CHECK(configure()&&prepared()&&writes==start+6);
+        CHECK(owner->data[2]==tag);
+        start=writes;
+        CHECK(configure()&&writes==start);
+    }
+    nNodes-=2;nValues-=6;
+    locate((HKEY)cfg,L"Configurations\\Default",true);
+    CHECK(!configure()&&err==ERROR_ALREADY_EXISTS&&writes==start&&!locate((HKEY)cfg,L"Default"));
+    --nNodes;
+    names->size-=2;
+    CHECK(!configure()&&writes==start);
+    names->size+=2;
+    lookup(cfg,L"IncludeDefaultCfg")->data[0]=1;
+    CHECK(!configure()&&writes==start);
+    lookup(cfg,L"IncludeDefaultCfg")->data[0]=0;
     owner->data[2]='X';
     CHECK(!configure()&&err==ERROR_ALREADY_EXISTS&&writes==start);
-    owner->data[2]='2';
+    owner->data[2]='3';
+    CHECK(configMatch((HKEY)cfg));
     lookup(cfg,L"idVendor")->data[0]^=1;
     CHECK(!configure()&&writes==start);
     WCHAR svc[64]={};ULONG pr=0;

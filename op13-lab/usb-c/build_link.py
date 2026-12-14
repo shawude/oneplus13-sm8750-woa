@@ -132,7 +132,7 @@ def build(folder,arch,paths):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--test-cert',help="Only signs the new device INF catalog, not the Microsoft SYS")
-    p.add_argument('--tag',default='C2')
+    p.add_argument('--tag',required=True,help="New build tag, e.g. C5. Archived builds are read-only.")
     a=p.parse_args()
     require(re.fullmatch('C[0-9]{1,2}[A-Z]?',a.tag),"Invalid release tag")
     out=OUT/a.tag

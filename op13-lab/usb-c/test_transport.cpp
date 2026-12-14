@@ -1,4 +1,4 @@
-// Replay the frozen C2 packet/pipe/event logic against fixed synthetic IOCTL
+// Replay the C4 packet/pipe/event logic against fixed synthetic IOCTL
 // responses. The only I/O handles are the runner's stdin and stdout pipes.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -81,7 +81,11 @@ extern "C" __declspec(noreturn) void entry(){
         }
         if((mode>=1&&mode<=5)||mode==10)CHECK(!sends&&!receives);
         if(mode==6)CHECK(sends==1&&!receives);
+        #ifdef COUNTS_IN_ERRORS
+        if(mode==7||mode==12)CHECK(receives==1&&err==(mode==7?11:10));
+#else
         if(mode==7||mode==12)CHECK(receives==1&&err==ERROR_INVALID_DATA);
+#endif
     }
     ExitProcess(0);
 }

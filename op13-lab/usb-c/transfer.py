@@ -7,8 +7,9 @@ from pathlib import Path
 import shutil
 import string
 
-BUILD="C2"
-SHA="f9d09a67b585cdc6335b960bbd2e7082788e55f5a3243c5b2a14e9acb3a4d755"
+BUILD="C4"
+FILENAME=f"USB直连-{BUILD}.exe"
+SHA="2ad6887a60f2d4e58c6142957836f776d6f1902a3b16c439d50929b725baac25"
 PACKAGE=Path(__file__).resolve().parents[1]/"out"/BUILD/(BUILD+".exe")
 VOLUME=os.environ.get("OP13_USB_VOLUME","").strip()
 MARKERS={
@@ -47,7 +48,7 @@ def check():
             and folder.resolve()==folder,"U 盘目录不符。")
     for name,sha in MARKERS.items():
         require(digest(folder/name)==sha,"旧版标记不匹配，请确认是原来的 U 盘。")
-    target=folder/PACKAGE.name
+    target=folder/FILENAME
     if target.exists():
         require(digest(target)==SHA,"已存在同名但内容不同的文件，停止。")
     else:

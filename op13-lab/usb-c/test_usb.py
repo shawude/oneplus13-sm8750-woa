@@ -162,6 +162,47 @@ class Usb(unittest.TestCase):
         self.assertIn(b"UpdateDriverForPlugAndPlayDevicesW",imports)
         self.assertFalse({b"ExitWindowsEx",b"InitiateSystemShutdownExW",b"RegDeleteTreeW",b"DeviceInstallExW"} & imports)
         pe.close()
+    def test_c3_service_query(self):
+        # C2 used sizeof(raw)==512 KiB and collapsed the failed query into 0xD.
+        # C3 exercises the actual read-only QueryServiceConfigW on x64 at build time.
+        cpp=(b.OUT/'C3/source/Link.cpp').read_text('utf-8')
+        self.assertIn('BYTE configBytes[8192]',cpp)
+        self.assertIn('QueryServiceConfigW(svc,cfg,sizeof(configBytes),&need)',cpp)
+        self.assertNotIn('QueryServiceConfigW(s,cfg,sizeof(raw)',cpp)
+        self.assertIn('P3Q',cpp)
+        self.assertIn('P3B',cpp)
+        self.assertIn('P3T',cpp)
+        self.assertEqual(b.sha(b.OUT/"C3/C3.exe"),"df9556831ab7c1fcc7e285d47dacb6fa75557f7527ca3224b1bf842bc8cd8f4f")
+        pe=b.pefile.PE(str(b.OUT/"C3/C3.exe"))
+        self.assertEqual(pe.FILE_HEADER.Machine,0xaa64)
+        funcs={entry.name for table in pe.DIRECTORY_ENTRY_IMPORT for entry in table.imports}
+        self.assertIn(b"QueryServiceConfigW",funcs)
+        self.assertFalse({b"ChangeServiceConfigW",b"DeleteService",b"ExitWindowsEx"} & funcs)
+        pe.close()
+    def test_c4_release(self):
+        self.assertEqual((t.BUILD,t.FILENAME),("C4","USB直连-C4.exe"))
+        out=b.OUT/t.BUILD
+        files={name:digest for digest,name in (line.split() for line in (out/"SHA256SUMS.txt").read_text().splitlines())}
+        self.assertEqual(b.sha(t.PACKAGE),t.SHA)
+        self.assertEqual(files["C4.exe"],t.SHA)
+        self.assertEqual(files["ufx01000.sys"],b.UFX_HASH)
+        self.assertEqual(files["Op13Link.cat"],b.C1_CAT_HASH)
+        with b.pefile.PE(str(t.PACKAGE)) as pe:
+            self.assertEqual((pe.FILE_HEADER.Machine,pe.OPTIONAL_HEADER.Subsystem),(0xaa64,2))
+            entries={r.id:r.directory.entries[0].data.struct for group in pe.DIRECTORY_ENTRY_RESOURCE.entries
+                     if group.id==10 for r in group.directory.entries}
+            self.assertEqual(set(entries),{201,202,203})
+            for n,name in enumerate(("ufx01000.sys","Op13Link.inf","Op13Link.cat"),201):
+                item=entries[n]
+                self.assertEqual(hashlib.sha256(pe.get_data(item.OffsetToData,item.Size)).hexdigest(),files[name])
+            funcs={entry.name for table in pe.DIRECTORY_ENTRY_IMPORT for entry in table.imports}
+            self.assertTrue({b"StartTraceW",b"ControlTraceW",b"CM_Get_Child",b"CM_Get_Sibling",
+                             b"QueryServiceConfigW",b"UpdateDriverForPlugAndPlayDevicesW"}<=funcs)
+            self.assertFalse({b"ChangeServiceConfigW",b"DeleteService",b"ExitWindowsEx",b"RegDeleteTreeW"}&funcs)
+        cpp=(b.SRC/"Link.cpp").read_text("utf-8")
+        self.assertLess(cpp.index("if(!configure()||!prepared()"),cpp.index("UpdateDriverForPlugAndPlayDevicesW"))
+        self.assertLess(cpp.index("if(!switching&&(!prepared()"),cpp.index("startUfxTrace();"))
+        self.assertLess(cpp.index("startUfxTrace();"),cpp.index("UpdateDriverForPlugAndPlayDevicesW"))
     def test_transfer(self):
         dest=self.out/"OP13"
         dest.mkdir()
@@ -169,7 +210,7 @@ class Usb(unittest.TestCase):
         marker.write_bytes((b.OUT/"C1/C1.exe").read_bytes())
         with patch.object(t,"find_stick",return_value=self.out),patch.object(t,"MARKERS",{"C1.exe":t.MARKERS["C1.exe"]}):
             target=t.check()
-            self.assertEqual(target,dest/"C2.exe")
+            self.assertEqual(target,dest/t.FILENAME)
             self.assertTrue(t.copy_verified(target))
             self.assertEqual(t.digest(target),t.SHA)
             self.assertFalse(t.copy_verified(target))
@@ -182,11 +223,11 @@ class Usb(unittest.TestCase):
         folder.mkdir()
         with patch.object(t,"find_stick",return_value=self.out):
             self.assertRaises(ValueError,t.check)
-        with patch.object(t,"check",side_effect=[folder/"C2.exe",self.out/"C2.exe"]):
-            self.assertRaises(ValueError,t.copy_verified,folder/"C2.exe")
+        with patch.object(t,"check",side_effect=[folder/t.FILENAME,self.out/t.FILENAME]):
+            self.assertRaises(ValueError,t.copy_verified,folder/t.FILENAME)
         self.assertFalse(list(folder.iterdir()))
     def test_decline_transfer(self):
-        with patch.object(t,"check",return_value=self.out/"C2.exe"),patch.object(t,"copy_verified") as copy,\
+        with patch.object(t,"check",return_value=self.out/t.FILENAME),patch.object(t,"copy_verified") as copy,\
              patch('builtins.input',return_value='n'),redirect_stdout(io.StringIO()):
             self.assertFalse(t.ask())
         copy.assert_not_called()

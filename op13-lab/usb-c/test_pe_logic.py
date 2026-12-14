@@ -1,4 +1,4 @@
-"""Unit-test C2 state transitions against a memory-only registry, CM and SetupAPI model."""
+"""Replay C4 against a memory-only registry, CM and SetupAPI model."""
 from pathlib import Path
 import re
 import subprocess as sp
@@ -7,7 +7,8 @@ import pefile
 import build_link as b
 
 INPUT=b.SRC/"test_pe_logic.cpp"
-RELEASE=b.OUT/"C2"
+RELEASE=b.OUT/"C4"
+CLIENT=(RELEASE/"source" if (RELEASE/"source").is_dir() else b.SRC)/"Link.cpp"
 def take(s,a,z):
     b.require(s.count(a)==s.count(z)==1,f"Source boundaries changed: {a}, {z}")
     part=s[s.index(a):s.index(z)]
@@ -15,11 +16,11 @@ def take(s,a,z):
     return part
 
 def main():
-    client=(RELEASE/'source/Link.cpp').read_text('utf-8')
-    const="\n".join(line for line in client.splitlines() if line.startswith("static const WCHAR "))
+    client=CLIENT.read_text('utf-8')
+    const="\n".join(line for line in client.split("static bool put(")[0].splitlines() if line.startswith("static const WCHAR "))
     body="\n".join(take(client,start,end) for start,end in [
         ("static bool match(","static bool prefix("),("static bool starts(","static bool exists("),
-        ("static bool scanPnp(","static bool ensureService("),("static bool put(","static BYTE tx["),
+        ("static bool scanPnp(","static WCHAR serviceStep[" if "static WCHAR serviceStep[" in client else "static bool ensureService("),("static bool put(","static BYTE tx["),
         ("static bool restoreHost(","static DWORD WINAPI recoverWorker(")])
     # Substitute only the OS call sites in this generated copy. No Win32 state
     # mutations are permitted in the test binary; import allowlist verified below.
@@ -30,7 +31,7 @@ def main():
     for fn,replacement in model.items():
         body,n=re.subn(r"\b"+fn+r"\(", "mock"+replacement+"(",body)
         b.require(n,f"Missing mock call site: {fn}")
-    with tempfile.TemporaryDirectory(dir=b.OUT,prefix="c2-sim-") as d:
+    with tempfile.TemporaryDirectory(dir=b.OUT,prefix="pnp-sim-") as d:
         root=Path(d)
         b.require(root.resolve().parent==b.OUT,"Wrong test folder")
         (root/'constants.inl').write_text(const,encoding="utf-8")
@@ -51,6 +52,6 @@ def main():
         b.require(entries<=allowed,"Unexpected external import: "+str(entries-allowed))
         code=sp.run([exe],cwd=root,timeout=5).returncode
         b.require(code==0,f"Memory model failed at {INPUT.name}:{code}")
-        print("PASS C2 model: PE/dock gates, KMDF from empty, conflicting values preserved, C1 reuse, "
+        print("PASS",RELEASE.name,"model: PE/dock gates, KMDF, both USBFN defaults, C1-C3 migration, conflicts, "
               "rollback/missing root hub; only",len(entries),"basic kernel32 imports.")
 if __name__=="__main__": main()
