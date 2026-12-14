@@ -123,9 +123,11 @@ def build(folder,arch,paths):
         exports=pefile.PE(str(dll),fast_load=True)
         exports.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXPORT']])
         valid={v.name for v in exports.DIRECTORY_ENTRY_EXPORT.symbols}
+        exports.close()
         for entry in table.imports:
             require(entry.name in valid, f"Not in PE: {name} {entry.name}")
             n+=1
+    pe.close()  # Release the Windows file mapping before a temporary rebuild is removed.
     print("PASS ARM64: all",n,"PE imports and",len(resources),"resources verified")
     print(exe.name,exe.stat().st_size,sha(exe))
     (folder/'SHA256SUMS.txt').write_text(''.join(f'{sha(f)}  {f.name}\n' for f in [exe,*paths]),encoding='ascii')
