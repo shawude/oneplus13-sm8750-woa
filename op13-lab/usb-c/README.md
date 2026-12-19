@@ -24,6 +24,15 @@
 - 首次创建后重新打开核对两棵树。已有 C1–C3 仅在项目标识、设备信息、所选配置、双零结束的多字符串和描述符逐字节匹配时才补两个都不存在的子键。遇到冲突就停止。已绑定旧 UFX 的同轮 PE 需要先恢复主机再切换。此时 C4 提示 P4R，不在运行中的 UFX 下修改配置。
 - C4 在切换前尝试打开仅本轮的 UFX 和 Synopsys 实时事件跟踪，只保留有限条诊断摘要。ETW 不可用时仍继续 USB 测试。U1 同时按 ACPI 控制器直属子节点的硬件 ID、兼容 ID 和服务名判断，区分驱动已绑定和节点已启动。日志写在 PE 的 X:，不经 USB 自动上传 ETW 数据。原测试 U 盘上的 `OP13\USB直连-C4.exe` 已与电脑构建逐字节核对。以上静态检查和离线模拟不能确认真机枚举或双向传输。
 
+## C5 修改与验证范围
+
+2026-12-19，仍用 v43、原测试 INF/CAT 和微软驱动。没有改分区、切换固件角色、加入常驻服务或向 PC 安装驱动。C4 的配置只有在项目标识、设备信息和描述符完整匹配时才能复用。
+
+- **U1**　保留 C4 两处 Default 配置。若等待约 3.6 秒后接口仍未出现，且确认绑定 UFX 的唯一控制器已启动、无问题码、查询成功、完全没有子设备，向该控制器发一次[异步重新枚举请求](https://learn.microsoft.com/windows/win32/api/cfgmgr32/nf-cfgmgr32-cm_reenumerate_devnode)。不会全机扫描或强制重装。R0 表示请求已受理，R 加其他值是 CM 返回码，-0 表示未触发。以实际子设备和应用接口为准。
+- **U3/U5**　参考[红魔 nxlink](https://github.com/devnotcc/nx789j-woa/blob/main/tools/nxlink/phone/nxlink.cs#L230-L271) 和本地 26100 的 UFX 符号，优先读 GET_CLASS_INFO_EX，遇到不支持的接口再用旧调用。控制请求成功且报告长度为零时，先前清空的输出缓冲区仍须含有效成对端点或合法事件。零填充、错向端点、同一个管道 ID、截短及未知事件均拒绝。实际数据收发始终检查长度。Attach 可能由驱动主动报告，不能证明电脑已识别手机。
+- **双向验证**　每帧固定 4095 字节。首行设备信息之后为 `usb_c5 round=0 echo=00000000 speed=2 events=134` 形式的状态，速率 1/2/3 分别对应 Full/High/Super，4 表示尚无速率，events 按事件枚举值置位。电脑发 21 字节的 `OP13-NEXT/1 XXXXXXXX\n`，手机只接受八位非零大写十六进制值，重新采样并回传递增的序号和校验值。随机回显用来确认本轮双向收发，不验证设备身份。默认两帧，电脑端 `--samples` 可选 2–20，第 3 帧起间隔 1 秒。只保存最后一帧。电脑仍接受旧版单帧，C5 手机必须使用新版电脑接收端。
+- **证据边界**　C3 的 U1 属于接口出现前的失败。U3/U5 兼容改动只作用于后续阶段。测试程序通过模拟 WinUSB 和 IOCTL 校验握手、异常及恢复路径，不代表本机 DWC3、CC、VBUS 或真实传输已经通过。
+
 ## 从哪看失败
 
 | 手机提示 | 先看什么 |
@@ -35,19 +44,20 @@
 | U1C / U1A | 控制器未就绪 / 未发现目标通信子设备。保留直接子设备总数、Fn、问题码和 ETW 行。 |
 | U1B / U1G | 通信子设备未启动 / 已启动但应用接口未发布。保留 NTSTATUS 与 ETW 行。 |
 | U1Q / U1D | 设备树或接口查询失败 / 同一 GUID 出现多个接口。不会盲选接口。 |
-| U2–U4 | 打开 GenericUsbFn、端点描述、激活 USB 总线。 |
-| U5 | 手机已开始等连接。区分无事件、Attach、Reset、Configured；PC 是否出现新的 USB 设备。 |
-| U6–U7 | 手机发送或收 ACK 失败；电脑是否已经落盘。 |
+| U2–U4 | 打开接口、读取端点及激活总线。U3L 为长度异常，U3P 为管道无效。 |
+| U5A / U5R / U5C | 未收到连接或复位 / 只见 Attach 未复位 / 复位后未配置。保留事件掩码及速率。 |
+| U5E / U5L / U5S / U5P / U5T | 事件无效、事件长度异常、速率不支持、端点不匹配、总线关闭。 |
+| U6–U7 | 发送失败、短写、回显请求或最终 ACK 不符合协议。核对电脑端是否已升级和保存。 |
 | R0–R3 | 回到 USB 主机模式的步骤，未确认根集线器启动时不要假定已恢复。 |
 
-详细轨迹在 `X:\OP13-Link-C4\status.txt`，重启后消失。ETW 行的两个数是事件总数和错误数，U 和 S 分别代表 UFX 和 Synopsys。可见驱动文件与行号、状态码或最近状态名。设备管理器里的既有 PC 端口 43 错误不计作新的测试事件。恢复主机后还要以实际接上 U 盘可读取为准。
+详细轨迹在 `X:\OP13-Link-C5\status.txt`，重启后消失。ETW 行的两个数是事件总数和错误数，U 和 S 分别代表 UFX 和 Synopsys。可见驱动文件与行号、状态码或最近状态名。设备管理器里的既有 PC 端口 43 错误不计作新的测试事件。恢复主机后还要以实际接上 U 盘可读取为准。
 
 ## 协议界限与判据
 
 - 私有实验 ID `1209:0001` 是共享测试值，不唯一，只供本机测试，不作分发。PC 按专用接口 GUID、VID/PID、USB 接口类别、成对的 Bulk 端点和协议一起核对，发现多个候选就停止。没有 HID、存储模拟、ADB、命令执行或全盘访问。
 - 手机只读当前 `PianoWcn7860.log` 中指定的诊断行，跳过热点条目，不读取其他用户文件。每次只发 4095 字节、以 0 补齐。即使没有 Wi-Fi 日志，也能测试握手。PC 验证格式、用新文件名写入并回读之后，才发 11 字节 `OP13-ACK/1\n`。
-- **手机确认 ACK** 才能证明双向链路；仅看到 VID/PID、PC 记录已写入或软件自测通过均不等价。C2 没有提供任意测试包下发能力。
-- 构建校验在 `out/C4/SHA256SUMS.txt`，旧包和源码留在原目录。电脑收到合法报告后才会在 `out/usb-reports/` 下生成文件。PC 端入口和手机操作见上级目录的说明。
+- **手机确认 ACK** 才能证明双向链路；仅看到 VID/PID、PC 记录已写入或软件自测通过均不等价。C5 没有提供任意测试包下发能力。
+- 构建校验在 `out/C5/SHA256SUMS.txt`，旧包和源码留在原目录。电脑收到合法报告后才会在 `out/usb-reports/` 下生成文件。PC 端入口和手机操作见上级目录的说明。
 
 ## 复查与构建
 
@@ -58,6 +68,7 @@ $py = '.\venv\Scripts\python.exe'
 & $py .\op13-lab\usb-c\inspect_usb.py
 & $py .\op13-lab\usb-c\host_link.py --test
 & $py .\op13-lab\usb-c\test_usb.py -v
+& $py .\op13-lab\usb-c\test_c5_host.py -v
 & $py .\op13-lab\usb-c\test_pe_logic.py
 & $py .\op13-lab\usb-c\test_pnp.py
 & $py .\op13-lab\usb-c\test_ufx_trace.py
@@ -66,11 +77,11 @@ $py = '.\venv\Scripts\python.exe'
 ```
 
 - `extract_usb.py --iso "完整 ARM64 ISO 路径"` 从只读源和现有 `out/pe-offline-01/boot.wim` 对照 27 个文件，临时解出的 install.wim 在检查结束后移除；传 `--copy-missing` 只补不存在的本地文件。也可用 `--wim` 直接指定 install.wim。另需 7-Zip、wimlib、Windows SDK 26100、WDK、LLVM、Visual Studio C++、pefile、python-registry。没有将完整安装映像放进测试包。
-- `build_link.py --tag C5` 在本地新输出目录编译一份带新标签的构建。INF 未变化时复用既有测试目录签名并核验哈希。测试签名只针对本机 PE 已使用的测试证书。微软原版 SYS 不做修改。x64 版本仅作内嵌数据、排除宿主机、端点和包内容检查，ARM64 GUI 另核对 PE 导入与资源。不要将新标签视为新版本实测。
+- `build_link.py --tag C6` 在本地新输出目录编译一份带新标签的构建。INF 未变化时复用既有测试目录签名并核验哈希。测试签名只针对本机 PE 已使用的测试证书。微软原版 SYS 不做修改。x64 版本仅作内嵌数据、排除宿主机、端点和包内容检查，ARM64 GUI 另核对 PE 导入与资源。不要将新标签视为新版本实测。
 - 校验脚本对真实 ISO/PE SYSTEM 的类映射做对照，还在临时目录中验证 ACK 时机、写盘失败、异常包、重复接口、U 盘文件保护。测试过程不打开实际 USB 端点。
 
-- test_pe_logic.py 在内存模型中验证 C4 的 KMDF、两处默认配置、C1–C3 迁移、冲突值保护、外设和主机恢复。模型的 x64 可执行文件在启动前检查导入表，只允许 8 个基础 kernel32 函数，不连接真实设备。
-- test_pnp.py 覆盖真实代码的多种设备树和异常属性。test_ufx_trace.py 核对两套驱动的事件模板、模拟事件重放及会话清理，测试进程不接管真实设备或跟踪会话。
-- test_transport.py 用 C4 代码与 PC 解析器重放 7 组输入（含本机收到的 3 份旧报告），每组模拟 13 条总线/读写路径，包括空记录、短包、损坏 ACK、失败恢复、Full/High/Super Speed。真实的 01:15 归档能留下 654 字节筛选结果，其他两份较早结束的归档各 67 字节。这些数字不是实际 USB 传输记录。
+- test_pe_logic.py 使用内存模型核对 KMDF、USBFN、C1–C4 配置兼容、外设保护与主机恢复。
+- test_pnp.py 模拟 CM 调用，检查空控制器只申请一次重新枚举，异常、有子设备或主机状态都跳过。test_ufx_trace.py 核对 ETW 模板与清理路径。
+- test_transport.py 对 7 组输入各重放 34 种路径，将 C++ 生成的两帧报告交给 PC 接收逻辑并逐字节核对 NEXT 和 ACK。test_c5_host.py 覆盖 2–20 帧、乱序、重放、读写失败和旧协议。模拟报告存入临时目录，未计入真机报告。
 
 参考：[微软设备端驱动](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-device-side-drivers-in-windows)、[USB 双角色栈](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-dual-role-driver-stack-architecture)、[USBFN 描述符配置](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-registry-settings-for-a-function-controller-driver)、[GenericUsbFn](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/user-mode-services-ufx)、[Type-C 控制器启动要求](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/function-controller-bringup-for-a-usb-type-c-system)、[代码 37](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/cm-prob-failed-driver-entry)、[NTSTATUS 对照](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55)、[私有测试编号](https://pid.codes/1209/0001/)。
