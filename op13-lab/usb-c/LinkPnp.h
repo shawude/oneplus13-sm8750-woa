@@ -1,6 +1,7 @@
 #pragma once
-// Diagnostic snapshot only. The device interface is opened separately by Link.cpp.
+// Snapshot of the bound controller. Never rescan the root tree or a host.
 struct LinkPnp {
+    DEVINST parent;
     bool controllerStarted;
     bool child;
     bool childStarted;
@@ -53,7 +54,8 @@ static LinkPnp inspectLinkPnp() {
     ULONG flags = 0, problem = 0;
     s.query = CM_Get_DevNode_Status(&flags, &problem, parent, 0);
     if (s.query) return s;
-    s.controllerStarted = (flags & DN_STARTED) != 0;
+    s.parent = parent;
+    s.controllerStarted = (flags & DN_STARTED) != 0 && !(flags & DN_HAS_PROBLEM) && !problem;
 
     static const WCHAR id[] = L"USBFN\\GENERICUSBFN";
     CONFIGRET c = CM_Get_Child(&current, parent, 0);
@@ -93,4 +95,13 @@ static LinkPnp inspectLinkPnp() {
     }
     if (c != CR_NO_SUCH_DEVNODE) linkPnpError(s, c);
     return s;
+}
+
+// C3 reported a healthy controller but no PDO. Ask PnP once to refresh only
+// its children. An accepted request is not evidence that any child started.
+static bool refreshEmptyController(const LinkPnp &s,bool &attempted,CONFIGRET &result) {
+    if(attempted || s.query || !s.controllerStarted || !s.parent || s.children || s.child)return false;
+    attempted=true;
+    result=CM_Reenumerate_DevNode(s.parent,CM_REENUMERATE_ASYNCHRONOUS);
+    return true;
 }

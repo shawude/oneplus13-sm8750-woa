@@ -1,11 +1,13 @@
-"""C4 USB event / short-packet replays via two standard pipes, no device access."""
+"""C5 USB event / short-packet replays via two standard pipes, no device access."""
 from pathlib import Path
 import tempfile
 import subprocess as sp
 import pefile
 import build_link as b
 import host_link as h
-from test_pe_logic import take, RELEASE, CLIENT
+from test_pe_logic import take, CLIENT
+from test_usb import Fake, FAKE_PATH
+from unittest.mock import patch
 
 def cases():
     # Never send stored log bytes to real USB or the network.
@@ -30,7 +32,7 @@ def main():
         b.require(root.resolve().parent==b.OUT,"Wrong test folder")
         (root/"transport.inl").write_text(source,encoding="utf-8")
         inc=b.WIN/'Include'/b.VER
-        flags=["-DCOUNTS_IN_ERRORS"] if "U7A" in client else []
+        flags=[]
         for item in (root,b.VC,inc/'ucrt',inc/'um',inc/'shared'): flags+=['-isystem',item]
         sp.run([b.CLANG/'clang++.exe','--target=x86_64-pc-windows-msvc','-std=c++17','-O2',
                 '-ffreestanding','-fno-builtin','-fno-stack-protector','-fno-exceptions','-fno-rtti',
@@ -48,12 +50,26 @@ def main():
         for label,sample in cases():
             result=sp.run([exe],input=sample,capture_output=True,cwd=root,timeout=6)
             b.require(result.returncode==0,f"Transport replay failed at test_transport.cpp:{result.returncode}")
-            body=h.parse(result.stdout)
+            b.require(len(result.stdout)==2*h.REPORT_LEN,"Expected two complete frames")
+            initial,final=result.stdout[:h.REPORT_LEN],result.stdout[h.REPORT_LEN:]
+            body=h.parse(final)
+            # Feed the actual C++ frames through the PC's WinUSB client, replacing
+            # only WinUSB calls. Check the exact bytes simulated on the C++ side.
+            f=Fake(initial)
+            def respond(*args):
+                result=Fake.write(f,*args)
+                f.report=final
+                return result
+            f.write=respond
+            with patch.object(h.secrets,"randbelow",return_value=0xAB12009F-1):
+                report=f.receive(FAKE_PATH,root/"rx")
+            b.require(report.read_bytes()==body and f.writes==[b"OP13-NEXT/1 AB12009F\n",h.ACK],"Wire mismatch")
             b.require(b"PRIVATE" not in body and b"bss PRIVATE" not in body,"Unexpected content")
             if label=="20261214-011519-484440.bin":
                 b.require(b"htt_probe 2b_macbuf169" in body and b"stuck: ce4 src" in body,"Missing CE evidence")
             if label=="Q2 simulator": b.require(body.count(b"htt_sample")==2,"Missing Q2 sample")
-            if label in ("empty","invalid bytes"): b.require(body==h.HEADER+b"END\n","Expected only a handshake")
-            print("PASS",label,"- 13 simulated device paths, parsed",len(body),"bytes")
+            if label in ("empty","invalid bytes"):
+                b.require(body==h.HEADER+b"usb_c5 round=1 echo=AB12009F speed=2 events=134\nEND\n","Expected only a handshake")
+            print("PASS",label,"- 34 simulated device paths, parsed",len(body),"bytes")
 if __name__=="__main__":
     main()

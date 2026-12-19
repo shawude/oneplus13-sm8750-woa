@@ -1,4 +1,4 @@
-"""Replay C4 against a memory-only registry, CM and SetupAPI model."""
+"""Replay the active USB client against a memory-only registry and PnP model."""
 from pathlib import Path
 import re
 import subprocess as sp
@@ -7,8 +7,8 @@ import pefile
 import build_link as b
 
 INPUT=b.SRC/"test_pe_logic.cpp"
-RELEASE=b.OUT/"C4"
-CLIENT=(RELEASE/"source" if (RELEASE/"source").is_dir() else b.SRC)/"Link.cpp"
+RELEASE=b.OUT/"C5"
+CLIENT=b.SRC/"Link.cpp"
 def take(s,a,z):
     b.require(s.count(a)==s.count(z)==1,f"Source boundaries changed: {a}, {z}")
     part=s[s.index(a):s.index(z)]
@@ -52,6 +52,6 @@ def main():
         b.require(entries<=allowed,"Unexpected external import: "+str(entries-allowed))
         code=sp.run([exe],cwd=root,timeout=5).returncode
         b.require(code==0,f"Memory model failed at {INPUT.name}:{code}")
-        print("PASS",RELEASE.name,"model: PE/dock gates, KMDF, both USBFN defaults, C1-C3 migration, conflicts, "
+        print("PASS",RELEASE.name,"model: PE/dock gates, KMDF, both USBFN defaults, C1-C4 reuse, conflicts, "
               "rollback/missing root hub; only",len(entries),"basic kernel32 imports.")
 if __name__=="__main__": main()

@@ -3,7 +3,7 @@
 #include <windows.h>
 #include <evntrace.h>
 #include <evntcons.h>
-#define APP_TAG L"C4"
+#define APP_TAG L"C5"
 extern "C" void *memcpy(void *d,const void *s,size_t n){
     auto p=(volatile BYTE*)d;auto q=(const BYTE*)s;while(n--)*p++=*q++;return d;
 }

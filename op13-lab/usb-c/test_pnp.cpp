@@ -83,6 +83,11 @@ static CONFIGRET mockProperty(DEVINST d, ULONG property, ULONG *type, void *out,
 #define CM_Get_DevNode_Status mockStatus
 #define CM_Get_Device_IDW mockId
 #define CM_Get_DevNode_Registry_PropertyW mockProperty
+static unsigned refreshCount;
+static CONFIGRET mockRefresh(DEVINST d,ULONG flags){
+    CHECK(d==1&&flags==CM_REENUMERATE_ASYNCHRONOUS);++refreshCount;return CR_ACCESS_DENIED;
+}
+#define CM_Reenumerate_DevNode mockRefresh
 #include "LinkPnp.h"
 
 extern "C" __declspec(noreturn) void entry(){
@@ -93,21 +98,34 @@ extern "C" __declspec(noreturn) void entry(){
     CHECK(inspectLinkPnp().query==CR_INVALID_DEVICE_ID);
     controller[0]=L'A';
     CHECK(inspectLinkPnp().query==CR_INVALID_DATA);
+    bool attempted=false;
+    CONFIGRET rc=0;
+    CHECK(!refreshEmptyController(inspectLinkPnp(),attempted,rc));
     nodes[1].service=L"UfxSynopsys";
     locateError=CR_NO_SUCH_DEVNODE;
     CHECK(inspectLinkPnp().query==locateError);
     locateError=0;
     auto s=inspectLinkPnp();
     CHECK(s.controllerStarted && !s.children && !s.query && !s.child);
+    CHECK(refreshEmptyController(s,attempted,rc)&&attempted&&rc==CR_ACCESS_DENIED&&refreshCount==1);
+    CHECK(!refreshEmptyController(s,attempted,rc));
+    attempted=false;
+    childError=CR_FAILURE;
+    CHECK(!refreshEmptyController(inspectLinkPnp(),attempted,rc));
+    childError=0;
+    nodes[1].flags=DN_STARTED|DN_HAS_PROBLEM;
+    CHECK(!refreshEmptyController(inspectLinkPnp(),attempted,rc));
     nodes[1].flags=0;
     CHECK(!inspectLinkPnp().controllerStarted);
     nodes[1].flags=DN_STARTED;
     last=2;
     s=inspectLinkPnp();
     CHECK(!s.child && s.children==1 && !s.query);
+    CHECK(!refreshEmptyController(s,attempted,rc));
     last=3;
     s=inspectLinkPnp();
     CHECK(s.child && s.childStarted && s.children==2 && !s.childProblem && !s.query);
+    CHECK(!refreshEmptyController(s,attempted,rc)&&refreshCount==1);
     nodes[3]={nullptr,nearMiss,exact,0,0};
     s=inspectLinkPnp();
     CHECK(s.child && !s.childStarted && !s.childProblem && !s.query);
