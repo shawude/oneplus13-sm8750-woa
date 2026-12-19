@@ -1,10 +1,11 @@
-"""Receive a single OP13 lab report over the private WinUSB interface; no driver install."""
+"""Receive OP13 reports over WinUSB, with a round-trip check for C5 phones."""
 import argparse
 import ctypes as c
 from ctypes import wintypes as w
 from datetime import datetime
 from pathlib import Path
 import re
+import secrets
 import sys
 import time
 from uuid import UUID
@@ -18,13 +19,17 @@ PATH = re.compile(re.escape(r"\\?\usb#vid_1209&pid_0001") + r"(?:&mi_00)?#[a-z0-
                   + re.escape(PC_GUID), re.I | re.ASCII)
 HEADER = b"OP13-LINK/1\nDEVICE: OP13 WinPE ARM64\n"
 ACK = b"OP13-ACK/1\n"
+NEXT = b"OP13-NEXT/1 "
+C5 = re.compile(rb"usb_c5 round=(0|[1-9][0-9]?) echo=([0-9A-F]{8}) "
+                rb"speed=(0|[1-9][0-9]{0,2}) events=(0|[1-9][0-9]{0,9})")
+MAX_SAMPLES = 20
 REPORT_LEN = 4095
 ALLOWED = (b"htt_probe ",b"htt_sample ",b"htt_cfg ",b"htt_sel ",b"rx_fill ",
            b"[wifi] stage4_scan ",b"[wifi] scan_done ",b"[wifi] stat stage=",b"[wifi] lab profile=",
            b"stuck: ce3 src ",b"stuck: ce4 src ",b"stuck: wmi credits ",b"wifi: scan request failed:",
            b"wmi command ",b"failed to submit WMI_VDEV_CREATE_CMDID",b"[wifi] nw_wifi_start rc=")
 
-def parse(data):
+def _decode_frame(data):
     if len(data) != REPORT_LEN:
         raise ValueError("Wrong USB report length")
     text = data.rstrip(b"\0")
@@ -35,10 +40,43 @@ def parse(data):
         raise ValueError("Truncated record")
     if any(v != 10 and not 32 <= v <= 126 for v in content):
         raise ValueError("Non-printable bytes")
-    for line in content.splitlines():
+    lines = content.splitlines()
+    sample = None
+    if lines and lines[0].startswith(b"usb_c5"):
+        m = C5.fullmatch(lines.pop(0))
+        if not m or len(text) == REPORT_LEN:
+            raise ValueError("Invalid C5 frame")
+        index, echo, speed, events = int(m[1]), m[2], int(m[3]), int(m[4])
+        if (index >= MAX_SAMPLES or speed > 255 or events > 0xffffffff or
+                (index == 0) != (echo == b"00000000")):
+            raise ValueError("Invalid C5 fields")
+        sample = index, echo
+    for line in lines:
+        if b"usb_c5" in line:
+            raise ValueError("Unexpected C5 marker")
         if len(line)>180 or not line.startswith(ALLOWED):
             raise ValueError("Unknown record")
-    return text
+    return text, sample
+
+def parse(data):
+    # Archive viewing checks framing. Only a live exchange can check the echo.
+    return _decode_frame(data)[0]
+
+def _check_samples(samples):
+    if type(samples) is not int or not 2 <= samples <= MAX_SAMPLES:
+        raise ValueError(f"--samples 2..{MAX_SAMPLES}")
+
+def _challenge(used):
+    # Fresh within this exchange. The echo tests transport, not identity.
+    for _ in range(32):
+        nonce = f"{secrets.randbelow(0xffffffff)+1:08X}".encode("ascii")
+        if nonce not in used:
+            used.add(nonce)
+            return nonce
+    raise OSError("Unable to generate a fresh USB challenge")
+
+class ExchangeError(OSError):
+    """The phone has sent a frame. Reopening now would lose the current round."""
 
 def persist(body, folder):
     folder.mkdir(parents=True,exist_ok=True)
@@ -128,7 +166,20 @@ class Link:
                 summary.append((label,problem.value))
         return tuple(sorted(summary))
 
-    def receive(self,path,folder=OUT):
+    def _read_frame(self,handle,ep_in):
+        data=c.create_string_buffer(REPORT_LEN+1)
+        n=u32()
+        check(self.read(handle,ep_in,data,len(data),c.byref(n),None),"Report read")
+        return _decode_frame(data.raw[:n.value])
+
+    def _send(self,handle,ep_out,message,kind):
+        n=u32()
+        buf=c.create_string_buffer(message)
+        check(self.write(handle,ep_out,buf,len(message),c.byref(n),None),kind+" write")
+        if n.value!=len(message): raise OSError("Incomplete USB "+kind)
+
+    def receive(self,path,folder=OUT,samples=2):
+        _check_samples(samples)
         if not PATH.fullmatch(path): raise ValueError("Not our USB interface")
         f=self.create(path,0xc0000000,3,None,3,0x40000000,None)
         check(f and f!=ptr(-1).value,"CreateFile")
@@ -143,25 +194,42 @@ class Link:
             timeout=u32(6000)
             for ep in (ep_in,ep_out):
                 check(self.policy(handle,ep,3,c.sizeof(timeout),c.byref(timeout)),"Timeout policy")
-            data=c.create_string_buffer(4096)
-            n=u32()
-            check(self.read(handle,ep_in,data,len(data),c.byref(n),None),"Report read")
-            body=parse(data.raw[:n.value])
-            path=persist(body,folder)
-            print("已接收并校验：",path,flush=True)
-            ack=c.create_string_buffer(ACK)
-            check(self.write(handle,ep_out,ack,len(ACK),c.byref(n),None),"ACK write")
-            if n.value!=len(ACK): raise OSError("Incomplete USB ACK")
-            return path
+            body,sample=self._read_frame(handle,ep_in)
+            try:
+                if sample is not None:
+                    if sample!=(0,b"00000000"):
+                        raise ValueError("C5 未从第 0 轮开始，已停止。")
+                    used=set()
+                    previous=body.splitlines()[3:-1]
+                    for index in range(1,samples):
+                        if index>1: time.sleep(1)
+                        nonce=_challenge(used)
+                        self._send(handle,ep_out,NEXT+nonce+b"\n","NEXT")
+                        body,sample=self._read_frame(handle,ep_in)
+                        if sample!=(index,nonce):
+                            raise ValueError(f"C5 第 {index} 轮序号或回显不符，已停止。")
+                        current=body.splitlines()[3:-1]
+                        if samples>2:
+                            change="诊断已更新" if current!=previous else "诊断无变化"
+                            print(f"已回显 {index+1}/{samples}　{change}",flush=True)
+                        previous=current
+                    print(f"电脑已核实 C5 双向回显，共 {samples} 帧。",flush=True)
+                report=persist(body,folder)
+                print("已接收并校验报告",report,flush=True)
+                self._send(handle,ep_out,ACK,"ACK")
+                return report
+            except OSError as e:
+                raise ExchangeError(f"本轮 USB 收发中断，未确认手机收到最终 ACK。{e}") from e
         finally:
             if handle.value: self.free(handle)
             self.close(f)
 
-def listen(seconds):
+def listen(seconds,samples=2):
+    _check_samples(samples)
     link=Link()
     end=time.monotonic()+seconds
     previous=link.presence()
-    print("等待 OP13 USB-C 直连。只收本次测试报告，验证后返回固定确认。",flush=True)
+    print(f"等待 OP13 USB-C 直连。C5 将校验 {samples} 帧，旧版仅接收 1 帧。",flush=True)
     if previous: print("起始 USB 状态（不作为新连接）：",previous,flush=True)
     error=""
     while time.monotonic()<end:
@@ -173,13 +241,15 @@ def listen(seconds):
         if len(devices)>1: raise ValueError("检测到多个同名测试接口，已停止。")
         if devices:
             try:
-                result=link.receive(devices[0])
+                result=link.receive(devices[0],samples=samples)
+            except ExchangeError:
+                raise
             except OSError as e:
                 if str(e)!=error:
                     error=str(e)
                     print("等待 USB 接口就绪：",e,flush=True)
             else:
-                print("已向手机发送 ACK。请以手机显示双向通过为准。",flush=True)
+                print("电脑已发出最终 ACK。手机是否收到，请以手机屏幕为准。",flush=True)
                 print(result.read_text(encoding="ascii"),flush=True)
                 return True
         time.sleep(.65)
@@ -219,11 +289,13 @@ if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--test",action="store_true")
     p.add_argument("--wait",type=int,default=300)
+    p.add_argument("--samples",type=int,default=2,choices=range(2,MAX_SAMPLES+1),
+                   help="C5 报告总帧数，旧版固定为 1 帧")
     opt=p.parse_args()
     if not 1<=opt.wait<=7200: p.error("--wait 1..7200")
     try:
         if opt.test: self_test()
-        else: sys.exit(0 if listen(opt.wait) else 1)
+        else: sys.exit(0 if listen(opt.wait,opt.samples) else 1)
     except KeyboardInterrupt:
         sys.exit(130)
     except (OSError,ValueError) as e:

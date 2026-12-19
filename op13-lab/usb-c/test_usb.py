@@ -180,11 +180,13 @@ class Usb(unittest.TestCase):
         self.assertFalse({b"ChangeServiceConfigW",b"DeleteService",b"ExitWindowsEx"} & funcs)
         pe.close()
     def test_c4_release(self):
-        self.assertEqual((t.BUILD,t.FILENAME),("C4","USB直连-C4.exe"))
+        self.assertEqual(b.sha(b.OUT/"C4/C4.exe"),"2ad6887a60f2d4e58c6142957836f776d6f1902a3b16c439d50929b725baac25")
+    def test_c5_release(self):
+        self.assertEqual((t.BUILD,t.FILENAME),("C5","USB直连-C5.exe"))
         out=b.OUT/t.BUILD
         files={name:digest for digest,name in (line.split() for line in (out/"SHA256SUMS.txt").read_text().splitlines())}
         self.assertEqual(b.sha(t.PACKAGE),t.SHA)
-        self.assertEqual(files["C4.exe"],t.SHA)
+        self.assertEqual(files["C5.exe"],t.SHA)
         self.assertEqual(files["ufx01000.sys"],b.UFX_HASH)
         self.assertEqual(files["Op13Link.cat"],b.C1_CAT_HASH)
         with b.pefile.PE(str(t.PACKAGE)) as pe:
@@ -196,7 +198,7 @@ class Usb(unittest.TestCase):
                 item=entries[n]
                 self.assertEqual(hashlib.sha256(pe.get_data(item.OffsetToData,item.Size)).hexdigest(),files[name])
             funcs={entry.name for table in pe.DIRECTORY_ENTRY_IMPORT for entry in table.imports}
-            self.assertTrue({b"StartTraceW",b"ControlTraceW",b"CM_Get_Child",b"CM_Get_Sibling",
+            self.assertTrue({b"StartTraceW",b"ControlTraceW",b"CM_Get_Child",b"CM_Get_Sibling",b"CM_Reenumerate_DevNode",
                              b"QueryServiceConfigW",b"UpdateDriverForPlugAndPlayDevicesW"}<=funcs)
             self.assertFalse({b"ChangeServiceConfigW",b"DeleteService",b"ExitWindowsEx",b"RegDeleteTreeW"}&funcs)
         cpp=(b.SRC/"Link.cpp").read_text("utf-8")

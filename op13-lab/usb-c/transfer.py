@@ -7,9 +7,9 @@ from pathlib import Path
 import shutil
 import string
 
-BUILD="C4"
+BUILD="C5"
 FILENAME=f"USB直连-{BUILD}.exe"
-SHA="2ad6887a60f2d4e58c6142957836f776d6f1902a3b16c439d50929b725baac25"
+SHA="5e40ea9641f285c73a8b00add04f29a0ac9b89618b5db640b58e5e8fce8cd156"
 PACKAGE=Path(__file__).resolve().parents[1]/"out"/BUILD/(BUILD+".exe")
 VOLUME=os.environ.get("OP13_USB_VOLUME","").strip()
 MARKERS={
