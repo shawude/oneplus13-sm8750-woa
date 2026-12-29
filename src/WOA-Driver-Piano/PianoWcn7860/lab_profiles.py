@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst")
 
 
 def replace(text, old, new, count=1):
@@ -1185,6 +1185,44 @@ def second_mac_first(text):
     return text[:a]+part+text[b:]
 
 
+def prepare_status_first(text):
+    """Have the error and status destinations ready before enabling MAC RX."""
+    pos = text.index("static int op13_configure_rings(")
+    end = text.index("\n}",pos)
+    fn = text[pos:end]
+    a = fn.index("\tif (ab->hw_params->rx_mac_buf_ring) {")
+    b = fn.index("\tfor (i = 0; i < ab->hw_params->num_rxdma_dst_ring;",a)
+    c = fn.index("\tret = ab->hw_params->hw_ops->rxdma_ring_sel_config(ab);",b)
+    # Reuse the upstream loops exactly, including error handling. There is
+    # one call per ring. Other devices keep their original order.
+    before = replace(fn[:a],"\tint i, ret;", "\tint ret;")
+    def group(name,body):
+        return f"""static int op13_{name}(struct ath12k_base *ab)
+{{
+	struct ath12k_dp *dp = ath12k_ab_to_dp(ab);
+	u32 ring_id;
+	int i, ret;
+{body}
+	return 0;
+}}
+
+"""
+    helpers = group("mac_pairs",fn[a:b])+group("rx_destinations",fn[b:c])
+    calls = r'''	bool early = ab->id.device == 0x110e && ab->hw_params->rx_mac_buf_ring &&
+		     !ab->hw_params->rxdma1_enable &&
+		     ab->hw_params->num_rxdma_per_pdev == 2 &&
+		     ab->hw_params->num_rxdma_dst_ring == 1;
+	ret = early ? op13_rx_destinations(ab) : op13_mac_pairs(ab);
+	if (ret)
+		return ret;
+	ret = early ? op13_mac_pairs(ab) : op13_rx_destinations(ab);
+	if (ret)
+		return ret;
+
+'''
+    return text[:pos]+helpers+before+calls+fn[c:]+text[end:]
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -1208,7 +1246,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+f.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    reverse = profile == "reverse"
+    destfirst = profile == "destfirst"
+    reverse = destfirst or profile == "reverse"
     supply = reverse or profile == "supply"
     eachring = supply or profile == "eachring"
     ringack = eachring or profile == "ringack"
@@ -1280,7 +1319,8 @@ def stage(root, out, profile):
         if ringack: traced = ring_echo(traced)
         if eachring: traced = summarize_setup(traced)
         if supply: traced = prime_after_common(traced)
-        return second_mac_first(traced) if reverse else traced
+        if reverse: traced = second_mac_first(traced)
+        return prepare_status_first(traced) if destfirst else traced
     edit(src / "dp_rx.c", rx)
     if aligned:
         edit(src / "dp_mon.c", lambda s: align_rx(s, True))

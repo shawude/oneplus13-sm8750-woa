@@ -81,6 +81,10 @@ PROFILES = {
         "7f3d1846a14cc3ad9a599ec3f187dd19b4b15a893cffd8a93e945dfac017968b",
         "639af85d731018dcda08e98bf42b57a6a6180c81575b811225ebc8269a72cd07",
         "先配置第二个 MAC", stock=True),
+    "Q22": Profile("destfirst",
+        "886ff153c160a929ad7ae1215df1e0cfd4018d47990daaf2971bf2415dbe361c",
+        "6171654fefb184fa97e790c0a210076b81f3dfe622c3aec3d9d679c3c8553978",
+        "先准备错误队列和接收状态队列", stock=True),
 }
 BY_DRIVER = {row.driver:tag for tag,row in PROFILES.items()}
 if len(BY_DRIVER)!=len(PROFILES):
