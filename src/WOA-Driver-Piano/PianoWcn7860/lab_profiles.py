@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5", "fwreturn", "dualrx", "primary")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5", "fwreturn", "dualrx", "primary", "plainrx")
 
 
 def replace(text, old, new, count=1):
@@ -1625,6 +1625,25 @@ def primary_band(text):
     return text[:a]+mask+tail
 
 
+def plain_htt(text):
+    """The 13-word receive setup used by the polling host, without optional replies."""
+    marker="int ath12k_dp_tx_htt_srng_setup("
+    text=replace(text,marker,r'''static bool op13_short_setup(struct ath12k_base *ab, u32 ring, enum hal_ring_type kind)
+{
+	if (ab->id.device != 0x110e || ab->hw_rev != ATH12K_HW_QCC2072_HW10)
+		return false;
+	if (kind == HAL_RXDMA_BUF)
+		return ring == 160 || ring == 161 || ring == 169;
+	if (kind == HAL_RXDMA_DST)
+		return ring == 186;
+	return kind == HAL_RXDMA_MONITOR_STATUS && (ring == 185 || ring == 193);
+}
+
+''' + marker)
+    return replace(text,"bool extended = op13_extended_setup(ab, dp);",
+                   "bool extended = op13_extended_setup(ab, dp) && !op13_short_setup(ab, ring_id, ring_type);")
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -1649,8 +1668,9 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+dst.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
+    plainrx = profile == "plainrx"
     primary = profile == "primary"
-    dualrx = primary or profile == "dualrx"
+    dualrx = plainrx or primary or profile == "dualrx"
     fwreturn = dualrx or profile == "fwreturn"
     upper5 = fwreturn or profile == "upper5"
     macorder = upper5 or profile == "macorder"
@@ -1729,7 +1749,8 @@ def stage(root, out, profile):
         if compact: traced = require_consumed(traced)
         if ringack: traced = setup_reply(traced)
         if eachring: traced = trace_setup_steps(traced)
-        return check_all_replies(traced) if supply else traced
+        if supply: traced = check_all_replies(traced)
+        return plain_htt(traced) if plainrx else traced
     edit(src / "dp_htt.c", htt)
     aligned = quiet or profile == "aligned"
     def rx(s):

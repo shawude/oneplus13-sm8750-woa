@@ -109,6 +109,10 @@ PROFILES = {
         "e4b4cfbd66914f36b44e9c839217ace4ce6a35b09b7680d7d7b10d431cea9c16",
         "983bc9e726dff6e912901e254ed88087952af2a11e6bc4850dd48723ec73a288",
         "单独验证主 MAC 和 2.4 GHz 被动扫描", stock=True),
+    "Q29": Profile("plainrx",
+        "4e0fcc1215106785360d5328ac3ab9a1ea71ad3cec5be63462d5c9ca7d3685ba",
+        "1a0292fa428eba1670975a5232732b9b7b459ec5037fea44aa8cc6be3f445637",
+        "双频预填，使用 52 字节接收队列配置", stock=True),
 }
 BY_DRIVER = {row.driver:tag for tag,row in PROFILES.items()}
 if len(BY_DRIVER)!=len(PROFILES):
