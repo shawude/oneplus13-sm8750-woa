@@ -475,6 +475,9 @@ static HWND label(const WCHAR *text, int y, int h, HFONT f) {
     SendMessageW(hWnd,WM_SETFONT,(WPARAM)f,TRUE);
     return hWnd;
 }
+#ifdef OP13_NEARBY
+#include "WifiNearby.h"
+#endif
 static LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     switch (msg) {
     case WM_CTLCOLORSTATIC: {
@@ -484,6 +487,9 @@ static LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         return (LRESULT)background;
     }
     case WM_COMMAND:
+#ifdef OP13_NEARBY
+        if (Nearby::command(LOWORD(wp)))return 0;
+#endif
         if (LOWORD(wp)==1 && !active) {
             if (complete) {DestroyWindow(hwnd);return 0;}
             active=true; EnableWindow(action,FALSE); SetWindowTextW(action,L"诊断进行中");
@@ -493,11 +499,18 @@ static LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         }
         return 0;
     case WM_CLOSE:
+#ifdef OP13_NEARBY
+        if(Nearby::open){Nearby::toggle(false);return 0;}
+#endif
         if (active) {MessageBoxW(hwnd,L"正在保存测试日志，请等诊断结束再关闭。",L"OP13",MB_OK);return 0;}
         DestroyWindow(hwnd);return 0;
     case doneMessage:
         active=false;complete=true;EnableWindow(action,TRUE);
-        SetWindowTextW(action,L"完成并关闭"); SetFocus(action);return 0;
+        SetWindowTextW(action,L"完成并关闭");
+#ifdef OP13_NEARBY
+        Nearby::offer();
+#endif
+        SetFocus(action);return 0;
     case WM_DESTROY: PostQuitMessage(0);return 0;
     }
     return DefWindowProcW(hwnd,msg,wp,lp);
@@ -530,12 +543,41 @@ static LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     if (!frame) return 2;
     badge=label(L"ONEPLUS 13    /    " LAB_TAG L"    ·    包内 " DRIVER_ID,22,28,fontSmall);
     title=label(L"测试内置 Wi-Fi",61,48,fontTitle);
+#ifdef OP13_NEARBY
+    info=label(L"被动扫描附近的热点，名称只在手机上显示。",124,34,fontBody);
+#else
     info=label(L"插网线可自动回传，也会在本地保存报告。",124,34,fontBody);
+#endif
     result=label(L"实验驱动可能引发蓝屏，请先保存其他工作。",164,35,fontBody);
+#ifdef OP13_NEARBY
+    location=label(L"本次启动只加载一次。再次打开只读取已有状态。",213,47,fontSmall);
+#else
     location=label(L"本次启动只加载一次；再次打开只读取已有状态。",213,47,fontSmall);
+#endif
     action=CreateWindowExW(0,L"BUTTON",L"开始诊断",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_DEFPUSHBUTTON,
               px(32),px(270),px(548),px(54),frame,(HMENU)1,instance,nullptr);
     SendMessageW(action,WM_SETFONT,(WPARAM)fontBody,TRUE);
+#if defined(OP13_TEST) && defined(OP13_NEARBY)
+    // Exercise the real controls with the parent hidden, no radio or saved names.
+    SendMessageW(frame,doneMessage,0,0);
+    if(!Nearby::view || !Nearby::back || !Nearby::names[3])return 31;
+    Nearby::toggle(true);
+    if(!Nearby::open || Nearby::used!=9 || Nearby::pageCount()!=3 ||
+       Nearby::items[0].dbm!=-71 || IsWindowEnabled(Nearby::prev))return 32;
+    WCHAR name[40]={};
+    GetWindowTextW(Nearby::names[0],name,40);
+    if(lstrcmpW(name,L"OP13-LAB"))return 33;
+    SendMessageW(frame,WM_COMMAND,4,0);
+    SendMessageW(frame,WM_COMMAND,4,0);
+    if(Nearby::page!=2 || IsWindowEnabled(Nearby::next))return 34;
+    SendMessageW(frame,WM_COMMAND,3,0);
+    if(Nearby::page!=1 || !IsWindowEnabled(Nearby::next))return 35;
+    SendMessageW(frame,WM_CLOSE,0,0);
+    if(Nearby::used || Nearby::open || !IsWindow(frame) || GetWindowTextLengthW(Nearby::names[0]))return 36;
+    if(find(snapshot,"OP13-LAB"))return 37;
+    DestroyWindow(frame);
+    return 0;
+#endif
     ShowWindow(frame,SW_SHOWNORMAL); UpdateWindow(frame); SetFocus(action);
     MSG m;
     while (GetMessageW(&m,nullptr,0,0)>0) {
@@ -596,6 +638,23 @@ extern "C" __declspec(noreturn) void entry() {
     readOnly=true; save("readonly",3,0);
     if (!find(snapshot,"DRIVER: existing; package not loaded") ||
         !find(snapshot,"SYS_FILE: unknown") || !find(snapshot,"BUNDLE: " DRIVER_HASH)) ExitProcess(12);
+#ifdef OP13_NEARBY
+    PianoWcnBssInfo b={};
+    b.signal_dbm=-57;b.freq_mhz=2412;
+    Nearby::Item item;
+    if(!Nearby::decode(b,item)||lstrcmpW(item.name,L"隐藏网络"))ExitProcess(21);
+    b.ssid_len=33;if(Nearby::decode(b,item))ExitProcess(22);
+    b.ssid_len=1;b.ssid[0]=0xff;
+    if(!Nearby::decode(b,item)||lstrcmpW(item.name,L"名称无法显示"))ExitProcess(23);
+    b.ssid_len=6;memcpy(b.ssid,"\xe6\xb5\x8b\n\0&",6);
+    if(!Nearby::decode(b,item)||lstrcmpW(item.name,L"测  &"))ExitProcess(24);
+    b.ssid_len=32;memset(b.ssid,'x',32);
+    if(!Nearby::decode(b,item)||lstrlenW(item.name)!=32)ExitProcess(25);
+    for(unsigned k=0;k<Nearby::limit;k++)if(!Nearby::append(b))ExitProcess(26);
+    if(Nearby::append(b))ExitProcess(27);
+    Nearby::clear();
+    ExitProcess(gui());
+#endif
     ExitProcess(0);
 #else
     if (!isPE()) {

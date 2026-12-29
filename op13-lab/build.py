@@ -54,6 +54,8 @@ def build(arch, source, tag=""):
     opts = ["-DOP13_TEST"] if arch == "x64" else []
     if tag==rel.TAG and rel.PROFILE.display250:
         opts+=["-DOP13_DISPLAY250=1"]
+        if rel.PROFILE.nearby:
+            opts+=["-DOP13_NEARBY=1"]
     inc = SDK / "Include" / VER
     for d in (out, VC, inc / "ucrt", inc / "shared", inc / "um"):
         opts += ["-isystem", d]

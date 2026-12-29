@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5", "fwreturn", "dualrx", "primary", "plainrx", "twopool", "singlemac")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5", "fwreturn", "dualrx", "primary", "plainrx", "twopool", "singlemac", "nearby")
 
 
 def replace(text, old, new, count=1):
@@ -1785,10 +1785,11 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+dst.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
+    nearby = profile == "nearby"
     singlemac = profile == "singlemac"
     twopool = profile == "twopool"
     plainrx = twopool or profile == "plainrx"
-    primary = singlemac or profile == "primary"
+    primary = nearby or singlemac or profile == "primary"
     dualrx = plainrx or primary or profile == "dualrx"
     fwreturn = dualrx or profile == "fwreturn"
     upper5 = fwreturn or profile == "upper5"
@@ -1859,7 +1860,7 @@ def stage(root, out, profile):
         edit(src / "core.c", lambda s: single_radio_core(ordered_core(s)) if singlemac else ordered_core(s))
     def worker(s):
         if ordered: s = ordered_worker(s)
-        if singlemac: s = band_counts(s)
+        if singlemac or nearby: s = band_counts(s)
         return transport_status(s) if modeack else s
     edit(ath / "src" / "nw_wifi.c", lambda s: replace(worker(s),
         'lx_log(3, "stuck: asking for the RAM dump: %d", mhi_force_rddm_mode(ath12k_pci_priv(ab)->mhi_ctrl));',
