@@ -83,6 +83,13 @@ if os.environ.get("OP13_WIFI_BENCH")=="Q15":
     APP=ROOT/"out"/TAG/"arm64"/APP.name
     APP_HASH="727d505d8c8653d5dedc53650d5a9178dd7cd09719d3a7d085f399b4282e2ad5"
 
+if os.environ.get("OP13_WIFI_BENCH")=="Q16":
+    TAG="Q16"
+    DRIVER=DRIVER.parent.parent/"q16-pjzstock"/DRIVER.name
+    DRIVER_HASH="5b03b305984f6c7c575b256f483e426e4cd83fe104d93f1b15516f61be0bb70a"
+    APP=ROOT/"out"/TAG/"arm64"/APP.name
+    APP_HASH="1c3933b31d0bf882987a6987b065cba3de3a4b42222f26d7bd072b51979207ef"
+
 def sha(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream,"sha256").hexdigest()
@@ -91,5 +98,5 @@ def verify_release(app=APP):
     if sha(app)!=APP_HASH or sha(app.parent/"101.bin")!=DRIVER_HASH:
         raise ValueError(f"{TAG} 程序或驱动不匹配，请重新核对构建产物。")
     from verify import inspect_app
-    inspect_app(app,app.parent/"101.bin")
+    inspect_app(app,app.parent/"101.bin",tag=TAG)
     return app

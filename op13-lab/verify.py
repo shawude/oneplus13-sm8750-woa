@@ -4,8 +4,11 @@ import hashlib
 from pathlib import Path
 import pefile
 from build import ROOT, LAN, FILES
+from peach_inputs import firmware_bytes
 
-def inspect_app(app, driver):
+def inspect_app(app, driver, tag=None):
+    if tag is None:
+        tag=app.parent.parent.name
     def need(test, name):
         if not test:
             raise ValueError(str(name))
@@ -14,13 +17,14 @@ def inspect_app(app, driver):
                 for lib in pe.DIRECTORY_ENTRY_IMPORT for imp in lib.imports}
     pe=pefile.PE(str(app))
     need(pe.FILE_HEADER.Machine == 0xaa64 and pe.OPTIONAL_HEADER.Subsystem == 2, "Expected ARM64 GUI")
-    expected={i: (driver if i==101 else LAN/name) for i,name in enumerate(FILES,101)}
+    expected={i:name for i,name in enumerate(FILES,101)}
     resources={r.id:r.directory.entries[0].data.struct
                for t in pe.DIRECTORY_ENTRY_RESOURCE.entries if t.id==10
                for r in t.directory.entries}
     need(set(resources)==set(expected), "Missing or unexpected resources")
     for i,r in resources.items():
-        need(pe.get_data(r.OffsetToData,r.Size)==expected[i].read_bytes(), f"Mismatch {i}")
+        data=driver.read_bytes() if i==101 else firmware_bytes(tag, expected[i], LAN)
+        need(pe.get_data(r.OffsetToData,r.Size)==data, f"Mismatch {i}")
     exe_imports=checkimports(pe)
     dlls=ROOT/"out"/"pe-dlls"
     for dll in {x[0] for x in exe_imports}:

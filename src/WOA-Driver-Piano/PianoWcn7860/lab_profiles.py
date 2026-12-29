@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock")
 
 
 def replace(text, old, new, count=1):
@@ -783,7 +783,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+f.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    postlast = profile == "postlast"
+    pjzstock = profile == "pjzstock"
+    postlast = pjzstock or profile == "postlast"
     compact = postlast or profile == "compact"
     scanfull = compact or profile == "scanfull"
     scanrings = scanfull or profile == "scanrings"

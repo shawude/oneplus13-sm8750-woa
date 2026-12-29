@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import wifi_release as rel
+from peach_inputs import firmware_bytes
 import pefile
 
 ROOT = Path(__file__).resolve().parent
@@ -30,8 +31,7 @@ def build(arch, source, tag=""):
     out.mkdir(parents=True, exist_ok=True)
     definitions, records = [], []
     for number, name in enumerate(FILES, 101):
-        f = source if number == 101 else LAN / name
-        data = f.read_bytes()
+        data = source.read_bytes() if number == 101 else firmware_bytes(tag, name, LAN)
         digest = hashlib.sha256(data).hexdigest()
         if number == 101:
             offset = int.from_bytes(data[60:64], "little")
