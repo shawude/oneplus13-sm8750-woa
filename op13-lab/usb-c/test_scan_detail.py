@@ -33,6 +33,15 @@ class Details(unittest.TestCase):
         self.assertIn("没有收到扫描事件",h.scan_detail([STALL,b"rx_fill scan_pt=0 rc=0",SEND,START]))
         self.assertFalse(h.scan_detail([]))
 
+    def test_path(self):
+        path=b"rx_fill path tried=4 passed=3 last=1600 miss=169 rc=-110"
+        self.assertIn("补充缓冲区后有回复",h.control_detail([path]))
+        self.assertIn("MAC 队列 169",h.control_detail([path]))
+        self.assertEqual(h.control_detail([path,path]),"")
+        for invalid in (b"last=0 miss=0 rc=-110",b"last=1600 miss=400 rc=-110",b"last=161 miss=169 rc=0"):
+            self.assertFalse(h.control_detail([b"rx_fill path tried=4 passed=3 "+invalid]))
+        self.assertFalse(h.control_detail([path.replace(b"passed=3",b"passed=0")]))
+
     def test_c9_frame(self):
         data=frame().rstrip(b"\0").replace(b"END\n",STALL+b"\nEND\n")
         result=lambda raw:h.wifi_info(h.parse(raw.ljust(h.REPORT_LEN,b"\0")))

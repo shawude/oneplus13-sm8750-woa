@@ -137,6 +137,28 @@ def persist_series(frames, folder):
             raise OSError(f"第 {index} 帧回读不一致")
     print("已逐帧保存并核对",series,flush=True)
 
+def control_detail(rows):
+    """Only report observed firmware echos. A missing response does not identify a faulty ring."""
+    samples=[]
+    for row in rows:
+        m=re.fullmatch(rb"rx_fill path tried=(\d{1,2}) passed=(\d{1,2}) last=(-?\d{1,4}) miss=(-?\d{1,4}) rc=(-?\d{1,5})",row)
+        if m:samples.append(tuple(map(int,m.groups())))
+    if len(samples)!=1:
+        return ""
+    total,passed,last,miss,rc=samples[0]
+    point={0:"开始配置前",160:"共享队列 160",1600:"补充缓冲区",161:"MAC 队列 161",169:"MAC 队列 169",
+           185:"状态队列 185",193:"状态队列 193",186:"错误队列 186",1161:"过滤器 161",1169:"过滤器 169"}
+    if (not 1<=total<=10 or passed+1!=total or miss not in point or last==miss or not rc or
+            (not passed and (last!=-1 or miss!=0)) or (passed and (last not in point or not miss))):
+        return ""
+    if not passed:
+        return "配置前的固件回显未确认。"
+    def after(step):
+        return point[step]+(" 后" if point[step][-1].isdigit() else "后")
+    through=after(last) if last else point[0]
+    return f"固件回显通过 {passed}/{total}。{through}有回复，{after(miss)}首次未确认。"
+
+
 def scan_detail(rows):
     """Describe one failed attempt using only records available in this frame."""
     samples=[]
@@ -201,7 +223,9 @@ def wifi_info(body):
     if m.re in (C9,C10,C11):
         retry=("未触发","已释放","已重新请求","已停止","已重新生效")[int(m[7])]
         version=line.split(b" ",1)[0].removeprefix(b"usb_").decode("ascii").upper()
-        info+=f" {version} 会话重试{retry}。"
+        early=(m.re is C11 and int(m[8])==2 and not int(m[11]) and
+               0<int(m[13])<6500 and int(m[4]) & (1<<2))
+        info+=f" {version} 在重试前已收到复位。" if early else f" {version} 会话重试{retry}。"
     if m.re in (C10,C11):
         gate,seen,final,changes=map(int,m.group(8,9,10,11))
         why=("未等到按钮确认","等待驱动","已写入连接确认","过滤服务未就绪","驱动状态未就绪",
@@ -227,8 +251,9 @@ def wifi_info(body):
         app=BY_DRIVER.get(digest,app)
         info+=f"\n{app} {start}，{verdict}。阶段 {stage}，扫描 {scans} 次，热点 {count}，错误 {err}，Win32 {code}。"
         if source==1 and state in (2,4) and not code:
-            detail=scan_detail(body.splitlines()[4:-1])
-            if detail: info+="\n"+detail
+            rows=body.splitlines()[4:-1]
+            for detail in (control_detail(rows),scan_detail(rows)):
+                if detail:info+="\n"+detail
     return info
 
 P=c.POINTER

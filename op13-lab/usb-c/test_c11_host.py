@@ -32,6 +32,14 @@ class Host11(unittest.TestCase):
             self.assertRaises(ValueError,h.parse,sample(suffix=s))
         self.assertIn("暂未读到",h.wifi_info(h.parse(sample(suffix=b"watch=0 delay=0"))))
         self.assertIn("长度不符",h.wifi_info(h.parse(sample(suffix=b"watch=128 delay=1"))))
+    def test_reset_before_retry(self):
+        quick=(sample(suffix=b"watch=543 delay=110").replace(b"changes=3",b"changes=0")
+               .replace(b"retry=4",b"retry=3"))
+        self.assertIn("在重试前已收到复位",h.wifi_info(h.parse(quick)))
+        self.assertNotIn("在重试前",h.wifi_info(h.parse(sample())))
+        later=quick.rstrip(b"\0").replace(b"delay=110",b"delay=6599")
+        self.assertNotIn("在重试前",h.wifi_info(h.parse(later.ljust(h.REPORT_LEN,b"\0"))))
+
     def test_mixed(self):
         with tempfile.TemporaryDirectory() as d,patch.object(h.secrets,"randbelow",return_value=0xabcdef00):
             p=Phone(sample(),c10(1,b"ABCDEF01"))
