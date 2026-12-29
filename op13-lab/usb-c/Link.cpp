@@ -1,5 +1,5 @@
 // OnePlus 13 experimental WinPE-only USB function-mode test.
-// Static signed Microsoft UFX + inbox GenericUsbFn. No raw MMIO, no disk export.
+// Microsoft UFX + GenericUsbFn + fixed-purpose OP13 session filter. No disk export.
 // 1209:0001 is a non-unique private test PID; never deploy or redistribute.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -16,6 +16,8 @@ extern "C" void *memset(void *d,int c,size_t n){volatile BYTE *q=(BYTE*)d;while(
 extern "C" void *memcpy(void *d,const void *s,size_t n){volatile BYTE *q=(BYTE*)d;auto p=(const BYTE*)s;while(n--)*q++=*p++;return d;}
 struct Payload{WORD id;const WCHAR *name;DWORD size;BYTE hash[32];};
 #include "link_payload.h"
+#include "../FileIdentity.h"
+#include "../WifiSnapshot.h"
 
 static HINSTANCE app;
 static const WCHAR dir[]=L"X:\\OP13-Link-" APP_TAG;
@@ -26,7 +28,7 @@ static const WCHAR controllerId[]=L"ACPI\\PNP0D10";
 static const WCHAR title[]=L"一加 13   /   USB-C 直连测试   " APP_TAG;
 static const WCHAR ufxpath[]=L"X:\\Windows\\System32\\drivers\\ufx01000.sys";
 static const WCHAR infpath[]=L"X:\\OP13-Link-" APP_TAG L"\\Op13Link.inf";
-static HWND frame,phase,body,foot,button,badge,recover;
+static HWND frame,phase,body,foot,button,badge,recover,exportBtn;
 static const WCHAR hostInf[]=L"X:\\Windows\\INF\\usbxhci.inf";
 static const WCHAR kmdfKey[]=L"SYSTEM\\CurrentControlSet\\Control\\Wdf\\Kmdf";
 static const WCHAR ufxVersion[]=L"UFX\\Versions\\1\\1";
@@ -124,6 +126,24 @@ static bool writeVerified(const Payload& e,const WCHAR *path){
     DWORD n=0;bool ok=WriteFile(f,data,e.size,&n,nullptr)&&n==e.size&&FlushFileBuffers(f);
     err=ok?ERROR_CRC:GetLastError();CloseHandle(f);
     return ok&&fileOK(path,e.hash);
+}
+static DWORD readRecentWifi(BYTE *dest,DWORD cap){
+    HANDLE f=CreateFileW(L"X:\\Windows\\PianoWcn7860.log",GENERIC_READ,
+        FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,0,nullptr);
+    if(f==INVALID_HANDLE_VALUE)return 0;
+    LARGE_INTEGER size={},offset={};
+    DWORD n=0;
+    if(GetFileSizeEx(f,&size)){
+        offset.QuadPart=size.QuadPart>cap?size.QuadPart-cap:0;
+        if(SetFilePointerEx(f,offset,nullptr,FILE_BEGIN) && ReadFile(f,dest,cap,&n,nullptr)){
+            if(offset.QuadPart){
+                // The first bytes may be the tail of a private or incomplete line.
+                for(DWORD i=0;i<n && dest[i]!='\n';++i)dest[i]=' ';
+            }
+        }else n=0;
+    }
+    CloseHandle(f);
+    return n;
 }
 static bool serviceOK(const WCHAR *name){
     SC_HANDLE m=OpenSCManagerW(nullptr,nullptr,SC_MANAGER_CONNECT);if(!m)return false;
@@ -279,6 +299,9 @@ static bool listMatches(HKEY root,const WCHAR *path){
 static bool configMatch(HKEY root){
     const WCHAR *product=nullptr;
     if(exactString(root,nullptr,L"OP13LabPrepared",APP_TAG))product=L"OP13 Link " APP_TAG;
+    else if(exactString(root,nullptr,L"OP13LabPrepared",L"C7"))product=L"OP13 Link C7";
+    else if(exactString(root,nullptr,L"OP13LabPrepared",L"C6"))product=L"OP13 Link C6";
+    else if(exactString(root,nullptr,L"OP13LabPrepared",L"C5"))product=L"OP13 Link C5";
     else if(exactString(root,nullptr,L"OP13LabPrepared",L"C4"))product=L"OP13 Link C4";
     else if(exactString(root,nullptr,L"OP13LabPrepared",L"C3"))product=L"OP13 Link C3";
     else if(exactString(root,nullptr,L"OP13LabPrepared",L"C2"))product=L"OP13 Link C2";
@@ -388,35 +411,69 @@ static bool nextRequest(DWORD n,DWORD &nonce){
     nonce=value;
     return true;
 }
+static WifiSnapshot currentWifi;
+static char wifiSys[65];
+static bool wifiService;
+struct SampleLine { const char *data; DWORD len; };
 static void packet(const char *s,DWORD round,DWORD echo,DWORD speed,DWORD events) {
     memset(tx,0,sizeof(tx));
     DWORD n=wsprintfA((char*)tx,"OP13-LINK/1\nDEVICE: OP13 WinPE ARM64\n"
-        "usb_c5 round=%u echo=%08X speed=%u events=%u\n",round,echo,speed,events);
-    static const char *allowed[]={"htt_probe ","htt_sample ","htt_cfg ","htt_sel ","rx_fill ",
-        "[wifi] stage4_scan ","[wifi] scan_done ","[wifi] stat stage=","[wifi] lab profile=",
-        "stuck: ce3 src ","stuck: ce4 src ","stuck: wmi credits ","wifi: scan request failed:",
-        "wmi command ","failed to submit WMI_VDEV_CREATE_CMDID","[wifi] nw_wifi_start rc="};
-    bool statSent=false;
-    while(*s && n<sizeof(tx)-192){
-        const char *end=s;while(*end&&*end!='\n'&&*end!='\r')end++;
-        bool pass=false;
-        for (auto key:allowed) if (prefix(s,key)) {pass=true;break;}
-        if (prefix(s,"[wifi] stat stage=")) {
-            // The earliest stat is usually pre-firmware; omit repeated startup samples.
-            if ((end-s)<=18||s[18]<'4'||s[18]>'9'||statSent) pass=false;else statSent=true;
-        }
-        DWORD k=(DWORD)(end-s);
-        if(pass && k<=180){
-            bool printable=true;
-            for(DWORD i=0;i<k;++i) if (s[i]<32||s[i]>126) printable=false;
-            if(printable) {memcpy(tx+n,s,k);n+=k;tx[n++]='\n';}
+        "usb_c8 round=%u echo=%08X speed=%u events=%u sys=%s running=%u\n",round,echo,speed,events,
+        wifiSys[0]?wifiSys:"unknown",(DWORD)wifiService);
+    if(snapshotValid(currentWifi)){
+        const auto &q=currentWifi;
+        n+=wsprintfA((char*)tx+n,"wifi_q4 source=%u state=%u win32=%u stage=%u scans=%u bss=%d err=%d\n",
+                     q.source,q.state,q.win32,q.stage,q.scans,q.count,q.error);
+    }
+    // Scan to the end even when early repeated records would fill a frame.
+    // Keep the last complete record per status key, then the HTT timeline.
+    static const char *keys[]={"[wifi] stat stage=","[wifi] scan_done ","[wifi] stage4_scan ",
+        "[wifi] lab profile=","stuck: ce3 src ","stuck: ce4 src ","stuck: wmi credits ",
+        "wifi: scan request failed:","wmi command ","failed to submit WMI_VDEV_CREATE_CMDID",
+        "wifi: add interface failed:","failed to create WMI vdev ","[wifi] nw_wifi_start rc="};
+    static const char *history[]={"htt_probe ","htt_sample ","htt_cfg ","htt_sel ","rx_fill "};
+    SampleLine latest[ARRAYSIZE(keys)]={};
+    static SampleLine recent[32];
+    unsigned total=0;
+    while(*s){
+        const char *end=s;
+        while(*end&&*end!='\n'&&*end!='\r')++end;
+        if(!*end)break; // driver may still be appending an in-progress line
+        DWORD len=(DWORD)(end-s);
+        bool valid=len>0&&len<=180;
+        for(DWORD i=0;valid&&i<len;++i)if(s[i]<32||s[i]>126)valid=false;
+        if(valid){
+            for(unsigned i=0;i<ARRAYSIZE(keys);++i){
+                if(!prefix(s,keys[i]))continue;
+                if(i==0 && (len<=18||s[18]<'0'||s[18]>'9'))break;
+                latest[i]={s,len};break;
+            }
+            for(auto key:history)if(prefix(s,key)){
+                recent[total++%ARRAYSIZE(recent)]={s,len};break;
+            }
         }
         while(*end=='\r'||*end=='\n')++end;
         s=end;
     }
+    auto append=[&](const SampleLine &l){
+        if(!l.len || n+l.len+1+4>=sizeof(tx))return;
+        memcpy(tx+n,l.data,l.len);n+=l.len;tx[n++]='\n';
+    };
+    for(const auto &l:latest)append(l);
+    unsigned first=total>ARRAYSIZE(recent)?total-ARRAYSIZE(recent):0;
+    // Drop the oldest history first when space is tight.
+    DWORD space=(DWORD)sizeof(tx)-n-5;
+    unsigned start=total;
+    while(start>first){
+        DWORD need=recent[(start-1)%ARRAYSIZE(recent)].len+1;
+        if(need>space)break;
+        space-=need;--start;
+    }
+    for(unsigned i=start;i<total;++i)append(recent[i%ARRAYSIZE(recent)]);
     memcpy(tx+n,"END\n",4);
 }
 static HANDLE stopEvent;
+#include "SessionClient.h"
 static DWORD ioctl(HANDLE h,DWORD code,void *in,DWORD ins,void *out,DWORD outs,DWORD *size,DWORD timeout){
     OVERLAPPED o={};o.hEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     if(!o.hEvent) return GetLastError();
@@ -424,8 +481,32 @@ static DWORD ioctl(HANDLE h,DWORD code,void *in,DWORD ins,void *out,DWORD outs,D
     bool ok=!!DeviceIoControl(h,code,in,ins,out,outs,&n,&o);
     DWORD e=ok?ERROR_SUCCESS:GetLastError();
     if(e==ERROR_IO_PENDING){
-        HANDLE events[]={o.hEvent,stopEvent};
-        DWORD r=WaitForMultipleObjects(2,events,FALSE,timeout);
+        // Keep the one notification IRP outstanding on confirmation. Do
+        // not lose Attach/Reset by cancelling it or extending its deadline.
+        HANDLE events[]={o.hEvent,stopEvent,connectedEvent};
+        DWORD r,lastState=MAXDWORD;
+        const bool bus=code==IOCTL_GENERICUSBFN_BUS_EVENT_NOTIFICATION;
+        ULONGLONG end=GetTickCount64()+timeout;
+        for(;;){
+            ULONGLONG now=GetTickCount64();
+            DWORD left=now<end?(DWORD)(end-now):0;
+            DWORD wait=bus&&confirmed&&left>300?300:left;
+            r=WaitForMultipleObjects(bus&&offerConnection?3:2,events,FALSE,wait);
+            if(r==WAIT_OBJECT_0+2){
+                if(!left){r=WAIT_TIMEOUT;break;}
+                if(!armSession()){
+                    logline(L"signal not armed",sessionStatus());
+                    SetWindowTextW(foot,L"未启用辅助信号，仍在等电脑复位。");
+                }
+                continue;
+            }
+            if(r==WAIT_TIMEOUT && wait<left){
+                DWORD v=sessionStatus();
+                if(v!=lastState){lastState=v;sessionHint(v);}
+                continue;
+            }
+            break;
+        }
         if(r==WAIT_OBJECT_0) {
             if(GetOverlappedResult(h,&o,&n,FALSE)) e=0;else e=GetLastError();
         } else {
@@ -493,7 +574,13 @@ static bool exchange(HANDLE h,USBFN_BUS_SPEED speed,DWORD events){
     DWORD echo=0;
     for(DWORD round=0;round<20;++round){
         DWORD got=0;
-        DWORD count=readFile(L"X:\\Windows\\PianoWcn7860.log",raw,sizeof(raw)-1);raw[count]=0;
+        DWORD count=readRecentWifi(raw,sizeof(raw)-1);raw[count]=0;
+        BYTE view[sizeof(currentWifi)+1];
+        currentWifi.magic=0;
+        if(readFile(wifiSnapshotPath,view,sizeof(view))==sizeof(currentWifi))
+            memcpy(&currentWifi,view,sizeof(currentWifi));
+        fileDigest(wifiSysPath,wifiSys);
+        wifiService=serviceOK(L"PianoWcn7860");
         packet((char*)raw,round,echo,(DWORD)speed,events);
         if(!round)show(L"正在发送测试报告",L"电脑已配置 USB，等待电脑发回随机校验值。",L"只接受再次采样和最终确认，不开放磁盘或控制台。");
         else if(round==1)show(L"已收到电脑校验值",L"正在回传新样本，等电脑校验并保存。",L"请保持连接，最多连续采样 20 次。");
@@ -507,7 +594,7 @@ static bool exchange(HANDLE h,USBFN_BUS_SPEED speed,DWORD events){
         if(round && goodAck(got)){
             WCHAR line[128];
             wsprintfW(line,L"已回传 %u 次采样，收到电脑最终确认。",round+1);
-            show(L"USB-C 双向通信已通过",line,L"可重新开启电脑接收端，再点「再次发送报告」。");
+            show(L"USB-C 双向通信已通过",line,L"已收到电脑确认，请先拔线，再恢复扩展坞。");
             return true;
         }
         if(!nextRequest(got,echo))return fail(L"U7A · 回复不符，请用新版调试台，字节数",got);
@@ -519,7 +606,9 @@ static bool listen(HANDLE h){
     if(!readPipes(h))return false;
     err=ioctl(h,IOCTL_GENERICUSBFN_ACTIVATE_USB_BUS,nullptr,0,nullptr,0,nullptr,12000);
     if(err)return fail(L"U4 · 激活 USB 总线",err);
-    show(L"现在用数据线直连电脑",L"立即接电脑 USB 口，不经过扩展坞。",L"等待电脑复位、配置和 WinUSB 枚举，最长 120 秒。");
+    logline(L"U4 bus activated",0);
+    connectionOffer(true);
+    show(L"U5 · 等电脑识别手机",L"用数据线直连电脑后，点下方「已连电脑」。\r\n不要接扩展坞、充电器或其他手机。",L"只用于电脑直连，最长等 120 秒。");
     USBFN_BUS_SPEED speed=UsbfnBusSpeedMaximum;
     ULONGLONG end=GetTickCount64()+120000;
     USBFN_EVENT last=UsbfnEventMinimum;
@@ -537,12 +626,14 @@ static bool listen(HANDLE h){
         events|=1u<<(unsigned)last;
         logline(L"bus event",last);
         if(last==UsbfnEventBusTearDown)return fail(L"U5T · 总线已关闭",ERROR_DEVICE_NOT_CONNECTED);
-        if(last==UsbfnEventDetach){speed=UsbfnBusSpeedMaximum;continue;}
+        if(last==UsbfnEventDetach){speed=UsbfnBusSpeedMaximum;
+            show(L"U5 · 已断开",L"手机收到断开通知，等待重新连接。",L"请保持手机和电脑直连。");continue;}
         if(last==UsbfnEventUnConfigured)continue;
         if(last==UsbfnEventAttach){
-            show(L"现在用数据线直连电脑",L"设备端已就绪，若已接线请保持连接。",L"等电脑发出 USB 复位。仅有 Attach 不能确认接线。");
+            if(!confirmed)show(L"U5 · 已收到 Attach",L"用数据线直连电脑后，点下方「已连电脑」。\r\n不要接扩展坞、充电器或其他手机。",L"手机端已就绪，正在等电脑发出 USB 复位。");
         }
         if(last==UsbfnEventReset){
+            connectionOffer(false);
             speed=event.u.BusSpeed;
             if(speed<UsbfnBusSpeedFull||speed>=UsbfnBusSpeedMaximum)return fail(L"U5S · 不支持的速率",speed);
             show(L"已收到 USB 复位",L"请保持数据线连接，等待电脑分配接口。",L"未写入手机分区。");
@@ -585,6 +676,21 @@ static bool tryLink(){
         // Changing it underneath UFX and then polling again cannot restart it.
         return fail(L"P4R · 请先恢复扩展坞，再点切换",err);
     }
+    logline(switching?L"attempt: host -> function":L"attempt: existing UFX");
+    if(!switching&&(!serviceOK(L"Op13Session")||!prepareSession(false)))
+        return fail(L"P4R · 先拔线并恢复扩展坞，再重新切换",ERROR_NOT_READY);
+    if(!switching){
+        LinkPnp prior=inspectLinkPnp();
+        if(previousLinkEmpty(prior)){
+            // A fresh Link.exe cannot recreate an absent child just by
+            // asking CM again. Do not silently rebind with a cable attached.
+            startUfxTrace();sampleUfxState();stopUfxTrace();
+            logline(L"previous UFX controller has no child");
+            resultCode=ERROR_NOT_READY;
+            show(L"U1P · 上轮直连已结束",L"上次切换后，通信子设备已经不在了。\r\n拔掉数据线，点「恢复扩展坞」，再重新切换。",ufxSummary());
+            return false;
+        }
+    }
     if(switching){
         show(L"正在准备设备模式",L"核对微软驱动、测试包和触控状态。",L"目前先不要插数据线或扩展坞。");
         if (!fileOK(L"X:\\Windows\\System32\\drivers\\ufxsynopsys.sys",synHash))
@@ -598,6 +704,7 @@ static bool tryLink(){
         if(!ensureService())return fail(serviceStep,err);
         if(!kmdfMapping(true)||!kmdfMapping(false))return fail(L"P3K · KMDF 版本映射",err);
         if(!configure()||!prepared())return fail(L"P4 · USBFN 默认及当前配置",err);
+        if(!prepareSession(true))return fail(L"P4S · 本轮 USB 配置",ERROR_INVALID_DATA);
         logline(L"USBFN Default + OP13Lab verified");
         if(!scanPnp(true,svc,&problem))return fail(L"P5 · 设备状态已变",err);
         if(lstrcmpiW(svc,L"USBXHCI")||problem)return fail(L"P5 · 主机状态已变",problem?problem:ERROR_INVALID_STATE);
@@ -653,7 +760,7 @@ static bool tryLink(){
         }else pn.query=err;
     }
     if(!devPath[0]){
-        stopUfxTrace();
+        sampleUfxState();stopUfxTrace();
         DWORD status=pn.childProblem?pn.childNt:problemStatus(controller);
         logline(L"U1 controller started",pn.controllerStarted);
         logline(L"U1 direct children",pn.children);logline(L"U1 generic child",pn.child);
@@ -663,14 +770,22 @@ static bool tryLink(){
         logline(L"U1 KMDF",kmdfMapping(false));logline(L"U1 UFX",serviceOK(L"Ufx01000"));
         logline(L"U1 Synopsys",serviceOK(L"ufxsynopsys"));logline(L"U1 Fn",serviceOK(L"genericusbfn"));
         const WCHAR *why=pn.query||interfaceQuery?L"U1Q · 查询 USB 设备失败":
-            !pn.controllerStarted?L"U1C · 控制器未就绪":
+            !pn.controllerStarted?L"U1C · 控制器未启动，先别接线":
             !pn.child?L"U1A · 未发现通信子设备":
             !pn.childStarted?L"U1B · 通信子设备未启动":L"U1G · 子设备已启动，未发布接口";
-        WCHAR detail[320];
+        WCHAR detail[320],diagnostic[140];
+        DWORD role=sessionStatus();
+        BOOL driver=serviceOK(L"Op13Session");
+        logline(L"U1 OP13 filter service",driver);
+        logline(L"U1 OP13 role state",role);
+        if(lastProblem==39 || !pn.controllerStarted)
+            wsprintfW(diagnostic,L"UFX %u   Syn %u   Filter %u   S%u",
+                      (DWORD)serviceOK(L"Ufx01000"),(DWORD)serviceOK(L"ufxsynopsys"),(DWORD)driver,role);
+        else lstrcpynW(diagnostic,ufxSummary(),ARRAYSIZE(diagnostic));
         wsprintfW(detail,L"%s　子设备 %u　Fn %s　代码 %u\r\n状态 %08X　查询 %X / %X　扫描 %s%X\r\n%s",
             finalStatus==1?(pn.controllerStarted?L"UFX 已启动":L"UFX 未启动"):finalStatus==2?L"未切换":L"未识别",
             pn.children,pn.childStarted?L"开":pn.child?L"停":L"无",lastProblem,status,pn.query,interfaceQuery,
-            refreshed?L"R":L"-",refreshResult,ufxSummary());
+            refreshed?L"R":L"-",refreshResult,diagnostic);
         resultCode=status?status:ERROR_TIMEOUT;
         show(why,detail,L"请拍下本屏。保持 USB 口空置，点「恢复扩展坞」。\r\n详细记录在 X:\\OP13-Link-" APP_TAG L"\\status.txt");
         return false;
@@ -681,12 +796,21 @@ static bool tryLink(){
     if(h==INVALID_HANDLE_VALUE)return fail(L"U2 · 打开设备端接口",GetLastError());
     logline(L"U2 GenericUsbFn interface open");
     bool ok=listen(h);
-    ioctl(h,IOCTL_GENERICUSBFN_DEACTIVATE_USB_BUS,nullptr,0,nullptr,0,nullptr,2000);
+    DWORD finalSignal=sessionStatus();
+    sampleUfxState();
+    releaseSession();
+    DWORD down=ioctl(h,IOCTL_GENERICUSBFN_DEACTIVATE_USB_BUS,nullptr,0,nullptr,0,nullptr,2000);
+    logline(L"deactivate",down);
     CloseHandle(h);
+    LinkPnp after=inspectLinkPnp();
+    logline(L"after close children",after.children);
+    logline(L"after close query",after.query);
+    canRetry=!down&&!after.query&&after.controllerStarted&&after.childStarted;
     stopUfxTrace();
     if(!ok){
         WCHAR info[144];
-        wsprintfW(info,L"%s\r\n拔线后可重试直连，或恢复扩展坞。",ufxSummary());
+        wsprintfW(info,L"S%u   %s\r\n%s",finalSignal,ufxSummary(),canRetry?L"拔线后可重试直连，或恢复扩展坞。":
+            L"请先拔线，点「恢复扩展坞」，再重新切换。");
         SetWindowTextW(foot,info);
     }
     return ok;
@@ -712,9 +836,9 @@ static DWORD selfTest(){
     if(sizeof(usbDescriptor)!=23||sizeof(osCompat)!=40||sizeof(osExt)!=146||
        !match(osCompat+18,(const BYTE*)"WINUSB",6))return 3;
     packet("[wifi] bss PRIVATE\r\n[wifi] stat stage=0 x=1\r\nhtt_probe 1_refill160: rc=0 cr=2 hp=56 tp=56\n[wifi] stat stage=5 scans=0\n[wifi] stat stage=6 more\n",0,0,2,134);
-    if(lstrcmpA((char*)tx,"OP13-LINK/1\nDEVICE: OP13 WinPE ARM64\nusb_c5 round=0 echo=00000000 speed=2 events=134\nhtt_probe 1_refill160: rc=0 cr=2 hp=56 tp=56\n[wifi] stat stage=5 scans=0\nEND\n"))return 4;
+    if(lstrcmpA((char*)tx,"OP13-LINK/1\nDEVICE: OP13 WinPE ARM64\nusb_c8 round=0 echo=00000000 speed=2 events=134 sys=unknown running=0\n[wifi] stat stage=6 more\nhtt_probe 1_refill160: rc=0 cr=2 hp=56 tp=56\nEND\n"))return 4;
     packet("[wifi] stat stage=",1,0xfe15,2,134);
-    if(lstrcmpA((char*)tx,"OP13-LINK/1\nDEVICE: OP13 WinPE ARM64\nusb_c5 round=1 echo=0000FE15 speed=2 events=134\nEND\n"))return 5;
+    if(lstrcmpA((char*)tx,"OP13-LINK/1\nDEVICE: OP13 WinPE ARM64\nusb_c8 round=1 echo=0000FE15 speed=2 events=134 sys=unknown running=0\nEND\n"))return 5;
     memcpy(ack,response,sizeof(response));
     if(!goodAck(11)||goodAck(10)||goodAck(12))return 6;
     ack[0]='1'; if(goodAck(11))return 7;
@@ -809,10 +933,13 @@ static DWORD WINAPI worker(void*){
     }
     resultCode=0;
     bool ok=tryLink();
+    closeSession();
     stopUfxTrace();
     logline(ok?L"ACK verified":L"stopped",resultCode);
+    logline(L"---- end of attempt ----");
     PostMessageW(frame,complete,ok,0);return 0;
 }
+#include "LinkExport.h"
 static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
     switch(msg){
     case WM_CTLCOLORSTATIC:{
@@ -821,37 +948,56 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
         SetTextColor(dc,item==badge?RGB(0,104,93):item==phase?RGB(20,41,58):RGB(47,72,91));
         return (LRESULT)background;
     }
+    case connectionUi:
+        allowConfirmation=wp&&active&&!inRecovery;
+        if(active&&!inRecovery){
+            EnableWindow(button,allowConfirmation);
+            SetWindowTextW(button,allowConfirmation?L"已连电脑":L"正在检测");
+        }
+        return 0;
     case WM_COMMAND:
+        if(LOWORD(wp)==1&&active&&allowConfirmation&&!inRecovery){
+            allowConfirmation=false;EnableWindow(button,FALSE);
+            SetWindowTextW(button,L"等待复位");
+            SetWindowTextW(body,L"保持手机和电脑直连，等待电脑识别。\r\n如果超时，请拍下结果。");
+            SetEvent(connectedEvent);
+            return 0;
+        }
+        if(LOWORD(wp)==3&&!active){offerExport(w);return 0;}
         if(LOWORD(wp)==2&&!active&&offeredRecovery){
             if(MessageBoxW(w,L"请拔掉数据线和扩展坞，确认手机 USB-C 口空置。\r\n现在恢复原来的 USB 主机驱动？",
                 title,MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES)return 0;
             active=true;inRecovery=true;
+            EnableWindow(exportBtn,FALSE);
             EnableWindow(recover,FALSE);EnableWindow(button,FALSE);
             HANDLE thread=CreateThread(nullptr,0,recoverWorker,nullptr,0,nullptr);
             if(thread)CloseHandle(thread);
-            else {active=false;inRecovery=false;EnableWindow(recover,TRUE);EnableWindow(button,TRUE);}
+            else {active=false;inRecovery=false;EnableWindow(exportBtn,TRUE);EnableWindow(recover,TRUE);EnableWindow(button,TRUE);}
             return 0;
         }
         if(LOWORD(wp)==1 && !active){
             if(ended){DestroyWindow(w);return 0;}
-            active=true;EnableWindow(button,FALSE);EnableWindow(recover,FALSE);SetWindowTextW(button,L"正在检测");
+            active=true;EnableWindow(button,FALSE);EnableWindow(recover,FALSE);EnableWindow(exportBtn,FALSE);SetWindowTextW(button,L"正在检测");
             ResetEvent(stopEvent);
             HANDLE thread=CreateThread(nullptr,0,worker,nullptr,0,nullptr);
             if(thread)CloseHandle(thread);
-            else {active=false;EnableWindow(button,TRUE);SetWindowTextW(button,L"重试");}
+            else {active=false;EnableWindow(exportBtn,TRUE);EnableWindow(button,TRUE);SetWindowTextW(button,L"重试");}
         }
         return 0;
     case restored:
+        EnableWindow(exportBtn,TRUE);
         active=false;inRecovery=false;ended=!wp;offeredRecovery=false;
         ShowWindow(recover,SW_HIDE);EnableWindow(button,TRUE);
-        MoveWindow(button,px(32),px(297),px(576),px(56),TRUE);
+        MoveWindow(button,px(32),px(297),px(374),px(56),TRUE);
         SetWindowTextW(button,wp?L"切换到直连模式":L"完成并关闭");SetFocus(button);return 0;
     case readyRetry:
     case complete:
-        active=false;ended=msg==complete&&!wp&&!canRetry;EnableWindow(button,TRUE);
+        allowConfirmation=false;
+        EnableWindow(exportBtn,TRUE);
+        active=false;ended=msg==complete&&!canRetry;EnableWindow(button,TRUE);
         SetWindowTextW(button,ended?L"完成并关闭":msg==readyRetry?L"切换到直连模式":wp?L"再次发送报告":L"重试直连");
         if(offeredRecovery){
-            MoveWindow(button,px(32),px(297),px(278),px(56),TRUE);
+            MoveWindow(button,px(32),px(297),px(183),px(56),TRUE);
             ShowWindow(recover,SW_SHOW);EnableWindow(recover,TRUE);
         }
         SetFocus(button);return 0;
@@ -888,11 +1034,14 @@ static int gui(){
     body=label(L"1  先弹出 U 盘，拔掉整个扩展坞。\r\n2  暂时不要接电脑。确认触屏正常，再点切换。\r\n3  等出现直连提示，再接数据线。",121,102,bodyFont);
     foot=label(L"切换会停用扩展坞，可能蓝屏。请先保存工作。\r\n仅发送测试报告。重新引导 v43 可恢复 USB 主机模式。",228,59,smallFont);
     button=CreateWindowExW(0,L"BUTTON",L"切换到直连模式",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_DEFPUSHBUTTON,
-                         px(32),px(297),px(576),px(56),frame,(HMENU)1,app,nullptr);
+                         px(32),px(297),px(374),px(56),frame,(HMENU)1,app,nullptr);
     SendMessageW(button,WM_SETFONT,(WPARAM)bodyFont,TRUE);
     recover=CreateWindowExW(0,L"BUTTON",L"恢复扩展坞",WS_CHILD|WS_TABSTOP|BS_PUSHBUTTON,
-                px(330),px(297),px(278),px(56),frame,(HMENU)2,app,nullptr);
+                px(225),px(297),px(181),px(56),frame,(HMENU)2,app,nullptr);
     SendMessageW(recover,WM_SETFONT,(WPARAM)bodyFont,TRUE);
+    exportBtn=CreateWindowExW(0,L"BUTTON",L"导出日志到 U 盘",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,
+                px(416),px(297),px(192),px(56),frame,(HMENU)3,app,nullptr);
+    SendMessageW(exportBtn,WM_SETFONT,(WPARAM)bodyFont,TRUE);
     ShowWindow(frame,SW_SHOWNORMAL);UpdateWindow(frame);SetFocus(button);
     MSG m;while(GetMessageW(&m,nullptr,0,0)>0)if(!IsDialogMessageW(frame,&m)){TranslateMessage(&m);DispatchMessageW(&m);}
     return 0;
@@ -917,6 +1066,7 @@ extern "C" __declspec(noreturn) void entry(){
         ExitProcess(0);
     }
     stopEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);if(!stopEvent)ExitProcess(3);
+    connectedEvent=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!connectedEvent)ExitProcess(3);
     runningFromRAM=true;
     logline(L"RAM copy ready " APP_TAG);
     ExitProcess(gui());

@@ -36,12 +36,12 @@ def schema(path, expected_hash, provider, fields):
 
 
 def main():
-    # Manifest input types 2, 8, 16 are ANSI string, uint32 and pointer.
+    # Manifest types 2, 8, 13 and 16 are ANSI string, uint32, Boolean and pointer.
     schema(b.UFX, b.UFX_HASH, "e98ebdbf-3058-4784-8521-47860b1d2b8e",
-           {100:[2,8], 101:[2,8,8], 104:[2,2,8], 106:[2,2], 109:[2,2,2],
-            113:[2,2,2], 114:[2,8], 117:[2,2,8], 118:[2], 119:[2,8]})
+           {100:[2,8], 101:[2,8,8], 104:[2,2,8], 106:[2,2], 108:[2], 109:[2,2,2],
+            110:[2,2,2,16], 111:[2,2,16], 112:[2,2], 113:[2,2,2], 114:[2,8], 115:[2,8], 116:[2,2], 117:[2,2,8], 118:[2], 119:[2,8]})
     schema(b.OUT/"usb-pe/ufxsynopsys.sys", b.SYN_HASH, "49b12c7c-4bd5-4f93-bb75-30fce739600b",
-           {100:[2,8,8], 302:[16,8,8,8,8], 303:[16,8]})
+           {100:[2,8,8], 302:[16,8,8,8,8], 303:[16,8], 304:[8,8,8,8], 305:[13,13,8,13,8,8]})
     inc = b.WIN/"Include"/b.VER
     includes = [a for p in (b.VC, inc/"ucrt", inc/"um", inc/"shared") for a in ("-isystem", p)]
     with tempfile.TemporaryDirectory(dir=b.OUT, prefix="ufx-replay-") as temp:

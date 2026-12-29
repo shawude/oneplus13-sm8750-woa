@@ -1,0 +1,66 @@
+; For the OP13 ACPI USB0 DWC3 only, temporary X: PE test. NEVER install on a PC.
+; Loaded from the guarded client after the USB dock has been disconnected.
+[Version]
+Signature="$WINDOWS NT$"
+Class=USBFunctionController
+ClassGuid={bbbe8734-08fa-4966-b6a6-4e5ad010cdd7}
+Provider=%Provider%
+DriverVer=12/01/2025,1.0.0.8
+CatalogFile=Op13Link.cat
+PnpLockdown=1
+
+[Manufacturer]
+%Provider%=OP13,NTarm64.10.0...26100
+
+[OP13.NTarm64.10.0...26100]
+%DESC%=OP13.UFX,ACPI\PNP0D10
+
+[OP13.UFX.NT]
+Include=ufxsynopsys.inf
+Needs=ufxsynopsys.Install.NT
+CopyFiles=OP13.Files
+
+[OP13.UFX.NT.HW]
+Include=ufxsynopsys.inf
+Needs=ufxsynopsys.Install.NT.HW
+
+[OP13.UFX.NT.Services]
+Include=ufxsynopsys.inf
+Needs=ufxsynopsys.Install.NT.Services
+AddService=Op13Session,0x00000000,OP13.SessionService
+
+[OP13.UFX.NT.Filters]
+AddFilter=Op13Session,,OP13.Position
+
+[OP13.Position]
+FilterPosition=Upper
+
+[OP13.UFX.NT.Wdf]
+KmdfService=Op13Session,OP13.Framework
+
+[OP13.Framework]
+KmdfLibraryVersion=1.33
+
+[OP13.SessionService]
+DisplayName=%FilterDesc%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\Op13Session.sys
+
+[DestinationDirs]
+OP13.Files=13
+
+[OP13.Files]
+Op13Session.sys
+
+[SourceDisksNames]
+1=%Provider%,,,
+
+[SourceDisksFiles]
+Op13Session.sys=1
+
+[Strings]
+FilterDesc="OnePlus 13 - temporary USB function session"
+Provider="OP13 WinPE Lab"
+DESC="OnePlus 13 - DWC3 USB device (PE test)"

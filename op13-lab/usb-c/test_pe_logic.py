@@ -7,7 +7,7 @@ import pefile
 import build_link as b
 
 INPUT=b.SRC/"test_pe_logic.cpp"
-RELEASE=b.OUT/"C5"
+RELEASE=b.OUT/"C8"
 CLIENT=b.SRC/"Link.cpp"
 def take(s,a,z):
     b.require(s.count(a)==s.count(z)==1,f"Source boundaries changed: {a}, {z}")
@@ -52,6 +52,6 @@ def main():
         b.require(entries<=allowed,"Unexpected external import: "+str(entries-allowed))
         code=sp.run([exe],cwd=root,timeout=5).returncode
         b.require(code==0,f"Memory model failed at {INPUT.name}:{code}")
-        print("PASS",RELEASE.name,"model: PE/dock gates, KMDF, both USBFN defaults, C1-C4 reuse, conflicts, "
+        print("PASS",RELEASE.name,"model: PE/dock gates, KMDF, both USBFN defaults, C1-C7 reuse, conflicts, "
               "rollback/missing root hub; only",len(entries),"basic kernel32 imports.")
 if __name__=="__main__": main()

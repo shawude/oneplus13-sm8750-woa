@@ -7,7 +7,7 @@
 namespace UfxTrace {
 // GUIDs and version-0 payloads from the WEVT_TEMPLATE resources in the two
 // hash-pinned ARM64 26100 drivers. Only decode known fields. In particular do
-// not log addresses, raw buffers, request contents, or register accesses.
+// not record pointers, payloads, per-access traces or raw register words.
 static const GUID ufx={0xe98ebdbf,0x3058,0x4784,{0x85,0x21,0x47,0x86,0x0b,0x1d,0x2b,0x8e}};
 static const GUID syn={0x49b12c7c,0x4bd5,0x4f93,{0xbb,0x75,0x30,0xfc,0xe7,0x39,0x60,0x0b}};
 static WCHAR name[]=L"OP13-Link-" APP_TAG L"-UFX";
@@ -28,7 +28,8 @@ struct Record { WCHAR text[208]; DWORD value; };
 static struct Report {
     DWORD events, failures, malformed, used, processError;
     Record records[80];
-    WCHAR fault[80], state[80], last[80];
+    WCHAR fault[80], state[80], last[80], device[52], activity[52];
+    DWORD unknown;
 } report;
 static Record& append(DWORD v){
     DWORD n=report.used++;
@@ -65,7 +66,20 @@ static bool decode(bool isSyn,USHORT id,Data d){
         lstrcpynW(shortName,a,ARRAYSIZE(shortName));
         wsprintfW(report.fault,L"%s %s:%u %08X",src,shortName,line,v);
     }else if(isSyn){
-        if(id==302||id==303){
+        if(id==304){
+            // Synopsys device register rundown. Decode only the standard
+            // DWC3 RunStop, DevCtrlHlt and USBLnkSt bits.
+            DWORD cfg,control,enabled,status;
+            if(!d.u32(cfg)||!d.u32(control)||!d.u32(enabled)||!d.u32(status)||d.n)return false;
+            wsprintfW(report.device,L"S304 run%u halt%u link%u",control>>31,(status>>22)&1,(status>>18)&15);
+            lstrcpynW(append(0).text,report.device,52);
+        }else if(id==305){
+            DWORD cs,idle,power,connected,port,state;
+            if(!d.u32(cs)||!d.u32(idle)||!d.u32(power)||!d.u32(connected)||
+               !d.u32(port)||!d.u32(state)||d.n||connected>1)return false;
+            wsprintfW(report.activity,L"S305 conn%u port%u state%u",connected,port,state);
+            wsprintfW(append(power).text,L"%s power",report.activity);
+        }else if(id==302||id==303){
             // ARM64 WDFDEVICE followed by Status, optional register snapshot.
             if(d.n!=(id==302?24u:12u))return false;
             d.p+=8;d.n-=8;
@@ -74,7 +88,18 @@ static bool decode(bool isSyn,USHORT id,Data d){
             const WCHAR *label=id==302?L"Charger":L"PortType";
             wsprintfW(append(v).text,L"ETW S%u %s",id,label);
             if(!report.fault[0])wsprintfW(report.fault,L"S %s %08X",label,v);
+        }else{
+            ++report.unknown;
+            wsprintfW(append(d.n).text,L"ETW S%u bytes",id);
         }
+    }else if(id==110||id==111){
+        if(!d.ascii(a)||(id==110&&!d.ascii(b))||!d.ascii(c)||d.n!=8)return false;
+        // The last eight bytes are a pointer. Do not read them.
+        wsprintfW(append(id).text,L"ETW U%u %s %s",id,a,c);
+        lstrcpynW(report.last,c,ARRAYSIZE(report.last));
+    }else if(id==108||id==112||id==115||id==116){
+        if(!d.ascii(a)||((id==112||id==116)&&!d.ascii(b))||(id==115&&!d.u32(v))||d.n)return false;
+        wsprintfW(append(v).text,L"ETW U%u %s %s",id,a,(id==112||id==116)?b:L"");
     }else if(id==109||id==113){
         if(!d.ascii(a)||!d.ascii(b)||!d.ascii(c)||d.n)return false;
         wsprintfW(append(id).text,L"ETW U %s %s",a,c);
@@ -95,6 +120,9 @@ static bool decode(bool isSyn,USHORT id,Data d){
             lstrcpynW(shortName,a,ARRAYSIZE(shortName));
             if(!report.fault[0])wsprintfW(report.fault,L"U %s %08X",shortName,v);
         }else lstrcpynW(report.last,b,ARRAYSIZE(report.last));
+    }else{
+        ++report.unknown;
+        wsprintfW(append(d.n).text,L"ETW U%u bytes",id);
     }
     return true;
 }
@@ -131,19 +159,32 @@ static void publish(){
     if(report.state[0])logline(report.state);
     if(report.fault[0])logline(report.fault);
     WCHAR line[136];
-    if(report.fault[0]||report.state[0]||report.last[0]){
-        const WCHAR *info=report.fault[0]?report.fault:report.state[0]?report.state:report.last;
+    if(report.device[0])logline(report.device);
+    if(report.activity[0])logline(report.activity);
+    if(report.fault[0]||report.state[0]||report.last[0]||report.device[0]||report.activity[0]){
+        const WCHAR *info=report.fault[0]?report.fault:report.device[0]?report.device:
+            report.activity[0]?report.activity:report.state[0]?report.state:report.last;
         wsprintfW(line,L"ETW %u/%u %s",report.events,report.failures,info);
     }else{
         DWORD error=ufxError?ufxError:synError?synError:report.processError;
         if(error){problem(ufxError?L"UFX":synError?L"Syn":L"读取",error);return;}
-        wsprintfW(line,L"ETW %u 条，格式异常 %u",report.events,report.malformed);
+        wsprintfW(line,L"ETW %u 条，未解码 %u，格式异常 %u",report.events,report.unknown,report.malformed);
     }
     lstrcpynW(summary,line,ARRAYSIZE(summary));
 }
 } // namespace UfxTrace
 
 static const WCHAR *ufxSummary(){return UfxTrace::summary;}
+static void sampleUfxState(){
+    using namespace UfxTrace;
+    // Ask only our already-enabled provider for its supported rundown.
+    // A missing callback is not a USB failure.
+    if(session&&thread&&!synError&&!closeRequested){
+        DWORD r=EnableTraceEx2(session,&syn,EVENT_CONTROL_CODE_CAPTURE_STATE,
+                               TRACE_LEVEL_INFORMATION,0x81,0,500,nullptr);
+        logline(L"ETW Synopsys rundown request",r);
+    }
+}
 static void stopUfxTrace(){
     using namespace UfxTrace;
     if(!session&&!thread&&reader==INVALID_PROCESSTRACE_HANDLE)return;
@@ -178,6 +219,7 @@ static void stopUfxTrace(){
 static void startUfxTrace(){
     using namespace UfxTrace;
     if(!runningFromRAM||!isTargetPE()||session||thread||reader!=INVALID_PROCESSTRACE_HANDLE)return;
+    lstrcpynW(summary,L"ETW 等待数据",ARRAYSIZE(summary));
     memset(&props,0,sizeof(props));memset(&consumer,0,sizeof(consumer));memset(&report,0,sizeof(report));
     auto &p=props.p;
     p.Wnode.BufferSize=sizeof(props);p.Wnode.Flags=WNODE_FLAG_TRACED_GUID;

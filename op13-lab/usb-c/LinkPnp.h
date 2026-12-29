@@ -97,10 +97,17 @@ static LinkPnp inspectLinkPnp() {
     return s;
 }
 
+// A previous run may have deactivated the USBFN bus. Re-enumerating an
+// already empty, running UFX instance does not re-create the function PDO.
+// Only diagnose this after the matching service/configuration was verified.
+static bool previousLinkEmpty(const LinkPnp &s) {
+    return !s.query && s.controllerStarted && s.parent && !s.child && !s.children;
+}
+
 // C3 reported a healthy controller but no PDO. Ask PnP once to refresh only
 // its children. An accepted request is not evidence that any child started.
 static bool refreshEmptyController(const LinkPnp &s,bool &attempted,CONFIGRET &result) {
-    if(attempted || s.query || !s.controllerStarted || !s.parent || s.children || s.child)return false;
+    if(attempted || !previousLinkEmpty(s))return false;
     attempted=true;
     result=CM_Reenumerate_DevNode(s.parent,CM_REENUMERATE_ASYNCHRONOUS);
     return true;

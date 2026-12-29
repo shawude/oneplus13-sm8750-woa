@@ -1,4 +1,4 @@
-"""C5 USB event / short-packet replays via two standard pipes, no device access."""
+"""C8 USB event / short-packet replays via two standard pipes, no device access."""
 from pathlib import Path
 import tempfile
 import subprocess as sp
@@ -12,10 +12,15 @@ from unittest.mock import patch
 def cases():
     # Never send stored log bytes to real USB or the network.
     yield "empty",b""
+    yield "Q4 snapshot",b"Q4 fixture\n[wifi] bss PRIVATE\n"
     yield "Q2 simulator", (b"htt_sample ring=160 sel=0 ce=4 hp=16 tp=16 initial=12 early=16 cr=2\n"
                            b"htt_sample ring=169 sel=1 ce=4 hp=44 tp=20 initial=20 early=20 cr=2\n"
                            b"[wifi] bss PRIVATE\n[wifi] scan_done bss_count=0\n")
     yield "large input",(b"htt_probe 1_refill160: rc=0 cr=2 hp=56 tp=56\n"*5000)
+    yield "latest",(b"[wifi] stat stage=5 scans=0 bss=0 err=-11\nstuck: ce4 src old\n" +
+                    b"htt_probe 1_refill160: rc=0 cr=2 hp=56 tp=56\n"*5000 +
+                    b"[wifi] bss PRIVATE\nstuck: ce4 src new\n[wifi] stat stage=6 scans=1 bss=4 err=0\n"+
+                    b"[wifi] stat stage=7 unfinished")
     yield "invalid bytes", b"htt_probe \x1b[32m\n[wifi] bss PRIVATE\nhtt_sel "+b"a"*200+b"\n"
     for file in sorted((b.LAB.parent/"lan-debug/reports").glob("20261214-01*.bin")):
         if not file.is_file() or file.is_symlink() or file.stat().st_size>270000: continue
@@ -69,7 +74,11 @@ def main():
                 b.require(b"htt_probe 2b_macbuf169" in body and b"stuck: ce4 src" in body,"Missing CE evidence")
             if label=="Q2 simulator": b.require(body.count(b"htt_sample")==2,"Missing Q2 sample")
             if label in ("empty","invalid bytes"):
-                b.require(body==h.HEADER+b"usb_c5 round=1 echo=AB12009F speed=2 events=134\nEND\n","Expected only a handshake")
+                b.require(body==h.HEADER+b"usb_c8 round=1 echo=AB12009F speed=2 events=134 sys=unknown running=0\nEND\n","Expected only a handshake")
+            if label=="Q4 snapshot": b.require(b"wifi_q4 source=1 state=1 win32=0 stage=6 scans=2 bss=8 err=0" in body,"Missing result")
+            if label=="latest":
+                b.require(b"stage=6 scans=1 bss=4 err=0" in body and body.count(b"stat stage=")==1 and
+                          b"ce4 src new" in body and b"ce4 src old" not in body,"stale status")
             print("PASS",label,"- 34 simulated device paths, parsed",len(body),"bytes")
 if __name__=="__main__":
     main()

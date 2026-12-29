@@ -105,8 +105,11 @@ class Usb(unittest.TestCase):
         cpp=(b.SRC/"Link.cpp").read_text(encoding="utf-8")
         self.assertIn(h.ACK.decode().replace("\n","\\n"),cpp)
         self.assertIn(h.HEADER.decode().replace("\n","\\n"),cpp)
-        keys=re.search(r'allowed\[\]=\{(.+?)\};',cpp,re.S).group(1)
-        self.assertEqual(tuple(x.encode() for x in re.findall(r'"([^"]+)"',keys)),h.ALLOWED)
+        fields=[]
+        for table in ("keys","history"):
+            keys=re.search(r"\*"+table+r"\[\]=\{(.+?)\};",cpp,re.S).group(1)
+            fields.extend(x.encode() for x in re.findall(r'"([^"]+)"',keys))
+        self.assertCountEqual(fields,h.ALLOWED)
     def test_descriptors(self):
         desc,compat,prop=b.descriptors()
         self.assertEqual((desc[:2],desc[4:8]),(b"\x09\x04",bytes((2,255,0,0))))
@@ -182,19 +185,28 @@ class Usb(unittest.TestCase):
     def test_c4_release(self):
         self.assertEqual(b.sha(b.OUT/"C4/C4.exe"),"2ad6887a60f2d4e58c6142957836f776d6f1902a3b16c439d50929b725baac25")
     def test_c5_release(self):
-        self.assertEqual((t.BUILD,t.FILENAME),("C5","USB直连-C5.exe"))
+        self.assertEqual(b.sha(b.OUT/"C5/C5.exe"),"5e40ea9641f285c73a8b00add04f29a0ac9b89618b5db640b58e5e8fce8cd156")
+    def test_c6_release(self):
+        self.assertEqual(b.sha(b.OUT/"C6/C6.exe"),"fcbafd15ea3aa791acb37e9e7fd41d2b292225a6359f4b161b6865c7491308d2")
+    def test_c7_release(self):
+        self.assertEqual(b.sha(b.OUT/"C7/C7.exe"),"ee3a5d2d6fec9556bd4df218fe21744e7fd64cf958147dca33b0d04dfe90467b")
+    def test_c8_release(self):
+        self.assertEqual((t.BUILD,t.FILENAME),("C8","USB直连-C8.exe"))
         out=b.OUT/t.BUILD
         files={name:digest for digest,name in (line.split() for line in (out/"SHA256SUMS.txt").read_text().splitlines())}
         self.assertEqual(b.sha(t.PACKAGE),t.SHA)
-        self.assertEqual(files["C5.exe"],t.SHA)
+        self.assertEqual(files["C8.exe"],t.SHA)
         self.assertEqual(files["ufx01000.sys"],b.UFX_HASH)
-        self.assertEqual(files["Op13Link.cat"],b.C1_CAT_HASH)
+        self.assertEqual(files["Op13Link.cat"],b.sha(out/"package/Op13Link.cat"))
+        self.assertEqual(files["Op13Session.sys"],b.sha(out/"package/Op13Session.sys"))
+        self.assertEqual((out/"package/Op13Link.inf").read_text("utf-16"),(b.SRC/"Op13Session.inf").read_text("utf-8"))
+        self.assertEqual((out/"session_inputs.txt").read_text("ascii"),b.session_inputs(out/"package"))
         with b.pefile.PE(str(t.PACKAGE)) as pe:
             self.assertEqual((pe.FILE_HEADER.Machine,pe.OPTIONAL_HEADER.Subsystem),(0xaa64,2))
             entries={r.id:r.directory.entries[0].data.struct for group in pe.DIRECTORY_ENTRY_RESOURCE.entries
                      if group.id==10 for r in group.directory.entries}
-            self.assertEqual(set(entries),{201,202,203})
-            for n,name in enumerate(("ufx01000.sys","Op13Link.inf","Op13Link.cat"),201):
+            self.assertEqual(set(entries),{201,202,203,204})
+            for n,name in enumerate(("ufx01000.sys","Op13Link.inf","Op13Link.cat","Op13Session.sys"),201):
                 item=entries[n]
                 self.assertEqual(hashlib.sha256(pe.get_data(item.OffsetToData,item.Size)).hexdigest(),files[name])
             funcs={entry.name for table in pe.DIRECTORY_ENTRY_IMPORT for entry in table.imports}

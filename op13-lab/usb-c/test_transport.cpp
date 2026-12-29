@@ -1,4 +1,4 @@
-// Replay the C5 packet/pipe/event logic against fixed synthetic IOCTL
+// Replay the C8 packet/pipe/event logic against fixed synthetic IOCTL
 // responses. The only I/O handles are the runner's stdin and stdout pipes.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -6,16 +6,29 @@
 #include <usb.h>
 #include <uusbfn.h>
 #include <GenericUsbFnIoctl.h>
+#include "../WifiSnapshot.h"
 extern "C" void *memset(void *d,int c,size_t n){volatile BYTE *q=(BYTE*)d;while(n--)*q++=(BYTE)c;return d;}
 extern "C" void *memcpy(void *d,const void *s,size_t n){volatile BYTE *q=(BYTE*)d;auto p=(const BYTE*)s;while(n--)*q++=*p++;return d;}
 static BYTE raw[512*1024],sample[512*1024],capture[2][4095];
 static DWORD sampleLen=0,err=0,mode=0,step=0,sends=0,receives=0;
 #define CHECK(x) do{if(!(x))ExitProcess(__LINE__);}while(0)
+static bool confirmed=false,offered=false;
+static void connectionOffer(bool enabled){offered=enabled;}
 static void logline(const WCHAR*,DWORD){}
 static void show(const WCHAR*,const WCHAR*,const WCHAR*){}
 static bool fail(const WCHAR*,DWORD reason){err=reason;return false;}
-static DWORD readFile(const WCHAR *p,BYTE *b,DWORD n){
-    CHECK(!lstrcmpW(p,L"X:\\Windows\\PianoWcn7860.log"));
+static const WCHAR wifiSysPath[]=L"X:\\Windows\\System32\\drivers\\PianoWcn7860.sys";
+static bool fileDigest(const WCHAR *p,char (&out)[65]){
+    CHECK(p==wifiSysPath);out[0]=0;return false;
+}
+static DWORD readFile(const WCHAR *path,BYTE *out,DWORD n) {
+    CHECK(path==wifiSnapshotPath && n==sizeof(WifiSnapshot)+1);
+    if(sampleLen<10 || sample[0]!='Q')return 0;
+    const WifiSnapshot s={wifiSnapshotMagic,1,1,0,6,2,8,0};
+    memcpy(out,&s,sizeof(s));return sizeof(s);
+}
+static bool serviceOK(const WCHAR *p){CHECK(!lstrcmpW(p,L"PianoWcn7860"));return false;}
+static DWORD readRecentWifi(BYTE *b,DWORD n){
     CHECK(n>=sampleLen);memcpy(b,sample,sampleLen);return sampleLen;
 }
 static ULONGLONG fakeTicks(){return step++;}

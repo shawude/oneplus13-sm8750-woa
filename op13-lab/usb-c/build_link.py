@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess as sp
 import struct
+import sys
 import pefile
 import re
 
@@ -47,6 +48,11 @@ def descriptors():
     prop=struct.pack("<IHHH",10+len(descriptor),0x100,5,1)+descriptor
     require(len(desc)==23 and len(compat)==40 and len(prop)==146,"Descriptor length")
     return desc,compat,prop
+def session_inputs(package):
+    files=[SRC/n for n in ("Op13Session.inf","SessionState.h","SessionSignal.h",
+                           "SessionFilter.c","build_session.py")]
+    files += [package/n for n in ("Op13Link.inf","Op13Link.cat","Op13Session.sys")]
+    return "".join(sha(f)+"  "+f.name+"\n" for f in files)
 def prepare(folder,cert):
     package=folder/"package"
     package.mkdir(exist_ok=True)
@@ -54,20 +60,29 @@ def prepare(folder,cert):
     require(sha(OUT/"usb-pe/ufxsynopsys.sys")==sha(OUT/"usb-iso/ufxsynopsys.sys")==SYN_HASH,"Synopsys mismatch")
     sign=WIN/"bin"/VER/"x64/signtool.exe"
     sp.run([sign,"verify","/pa",UFX],check=True,cwd=folder)
-    source=(SRC/"Op13Link.inf").read_text(encoding='utf-8').replace('\n','\r\n')
+    source=(SRC/"Op13Session.inf").read_text(encoding='utf-8').replace('\n','\r\n')
     inf=package/"Op13Link.inf"
     cat=package/"Op13Link.cat"
     content=source.encode('utf-16')
+    session=package/"Op13Session.sys"
     if cert:
         require(re.fullmatch(r'[A-Fa-f0-9]{40}',cert),"Bad test signer")
+        import build_session
+        build_session.build(sys.modules[__name__],folder,session,cert)
         inf.write_bytes(content)
         sp.run([WDK/"bin"/VER/"x86/Inf2Cat.exe",f"/driver:{package}","/os:10_GE_ARM64"],check=True)
         sp.run([sign,"sign","/fd","SHA256","/sha1",cert,cat],check=True)
     require(cat.is_file() and inf.read_bytes()==content,"Use --test-cert with your existing PE test signer")
     if not cert:
-        require(sha(cat)==C1_CAT_HASH,"Unexpected package; check the test signature")
+        # Only reuse a local package after checking the signed files against
+        # the previously generated manifest and all filter input hashes.
+        require((folder/'session_inputs.txt').is_file() and
+                (folder/'session_inputs.txt').read_text("ascii")==session_inputs(package),
+                "Changed filter or package. Rebuild with your own PE test signer.")
+    else:
+        (folder/'session_inputs.txt').write_text(session_inputs(package),encoding="ascii")
     require(sha(OUT/"usb-pe/usbxhci.inf")==HOST_INF_HASH,"Wrong PE recovery INF")
-    paths=[UFX,inf,cat]
+    paths=[UFX,inf,cat,session]
     header=[f'#define APP_TAG L"{folder.name}"',f'#define DEV_GUID L"{DEV_GUID}"',
             f'static const GUID deviceGuid={pack_id(DEV_GUID)};',
             'static const BYTE synHash[32]={'+array(bytes.fromhex(SYN_HASH))+'};',
@@ -111,7 +126,7 @@ def build(folder,arch,paths):
     resources={r.id:r.directory.entries[0].data.struct
                for t in pe.DIRECTORY_ENTRY_RESOURCE.entries if t.id==10
                for r in t.directory.entries}
-    require(set(resources)=={201,202,203},"Missing resource")
+    require(set(resources)=={201,202,203,204},"Missing resource")
     for i,f in enumerate(paths,201):
         v=resources[i]
         require(pe.get_data(v.OffsetToData,v.Size)==f.read_bytes(),"Bad payload")
@@ -133,16 +148,12 @@ def build(folder,arch,paths):
     (folder/'SHA256SUMS.txt').write_text(''.join(f'{sha(f)}  {f.name}\n' for f in [exe,*paths]),encoding='ascii')
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--test-cert',help="Only signs the new device INF catalog, not the Microsoft SYS")
-    p.add_argument('--tag',required=True,help="New build tag, e.g. C5. Archived builds are read-only.")
+    p.add_argument('--test-cert',help="Test-sign only the OP13 device filter and catalog")
+    p.add_argument('--tag',required=True,help="New build tag, e.g. C8. Archived builds are read-only.")
     a=p.parse_args()
-    require(re.fullmatch('C[0-9]{1,2}[A-Z]?',a.tag),"Invalid release tag")
+    require(re.fullmatch('C(?:[8-9]|[1-9][0-9])[A-Z]?',a.tag),"Use C8 or a new tag")
     out=OUT/a.tag
     require(not (out/'source').exists(),"Published release is frozen; use a new --tag")
     out.mkdir(exist_ok=True)
-    if not a.test_cert and not (out/'package').exists():
-        (out/'package').mkdir()
-        for filename in ('Op13Link.inf','Op13Link.cat'):
-            shutil.copyfile(OUT/'C1/package'/filename,out/'package'/filename)
     selected=prepare(out,a.test_cert)
     for arch in ('x64','arm64'): build(out,arch,selected)

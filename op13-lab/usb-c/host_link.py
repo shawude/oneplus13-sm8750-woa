@@ -1,4 +1,4 @@
-"""Receive OP13 reports over WinUSB, with a round-trip check for C5 phones."""
+"""Receive OP13 reports over WinUSB. Retain the complete C6-C8 sample series."""
 import argparse
 import ctypes as c
 from ctypes import wintypes as w
@@ -22,12 +22,20 @@ ACK = b"OP13-ACK/1\n"
 NEXT = b"OP13-NEXT/1 "
 C5 = re.compile(rb"usb_c5 round=(0|[1-9][0-9]?) echo=([0-9A-F]{8}) "
                 rb"speed=(0|[1-9][0-9]{0,2}) events=(0|[1-9][0-9]{0,9})")
+C6 = re.compile(C5.pattern.replace(b"usb_c5 ", b"usb_c6 ") +
+                rb" sys=(unknown|[a-f0-9]{64}) running=([01])")
+Q3 = re.compile(rb"wifi_q3 source=([0-3]) state=([0-4]) win32=([0-9]{1,10}) stage=([0-9]{1,2}) "
+                rb"scans=([0-9]{1,6}) bss=(-1|[0-9]{1,5}) err=(-?[0-9]{1,10})")
+C7 = re.compile(C6.pattern.replace(b"usb_c6 ",b"usb_c7 "))
+C8 = re.compile(C6.pattern.replace(b"usb_c6 ",b"usb_c8 "))
+Q4 = re.compile(Q3.pattern.replace(b"wifi_q3 ",b"wifi_q4 "))
 MAX_SAMPLES = 20
 REPORT_LEN = 4095
 ALLOWED = (b"htt_probe ",b"htt_sample ",b"htt_cfg ",b"htt_sel ",b"rx_fill ",
            b"[wifi] stage4_scan ",b"[wifi] scan_done ",b"[wifi] stat stage=",b"[wifi] lab profile=",
            b"stuck: ce3 src ",b"stuck: ce4 src ",b"stuck: wmi credits ",b"wifi: scan request failed:",
-           b"wmi command ",b"failed to submit WMI_VDEV_CREATE_CMDID",b"[wifi] nw_wifi_start rc=")
+           b"wmi command ",b"failed to submit WMI_VDEV_CREATE_CMDID",b"[wifi] nw_wifi_start rc=",
+           b"wifi: add interface failed:",b"failed to create WMI vdev ")
 
 def _decode_frame(data):
     if len(data) != REPORT_LEN:
@@ -42,18 +50,26 @@ def _decode_frame(data):
         raise ValueError("Non-printable bytes")
     lines = content.splitlines()
     sample = None
-    if lines and lines[0].startswith(b"usb_c5"):
-        m = C5.fullmatch(lines.pop(0))
+    if lines and lines[0].startswith(b"usb_c"):
+        version = {b"usb_c6":C6,b"usb_c7":C7,b"usb_c8":C8}.get(lines[0].split(b" ",1)[0],C5)
+        m = version.fullmatch(lines.pop(0))
         if not m or len(text) == REPORT_LEN:
-            raise ValueError("Invalid C5 frame")
+            raise ValueError("Invalid USB sample header")
         index, echo, speed, events = int(m[1]), m[2], int(m[3]), int(m[4])
         if (index >= MAX_SAMPLES or speed > 255 or events > 0xffffffff or
                 (index == 0) != (echo == b"00000000")):
-            raise ValueError("Invalid C5 fields")
+            raise ValueError("Invalid USB sample fields")
         sample = index, echo
+        if version in (C6,C7,C8) and lines and lines[0].startswith(b"wifi_q"):
+            q=(Q4 if version in (C7,C8) else Q3).fullmatch(lines.pop(0))
+            if not q: raise ValueError("Invalid Wi-Fi snapshot")
+            _,state,code,stage,scans,bss,err=map(int,q.groups())
+            if (code>0xffffffff or stage>32 or scans>100000 or bss>65535 or not -2**31<=err<2**31 or
+                    state==1 and (stage<6 or not scans or bss<0 or err or code)):
+                raise ValueError("Inconsistent Wi-Fi snapshot")
     for line in lines:
-        if b"usb_c5" in line:
-            raise ValueError("Unexpected C5 marker")
+        if b"usb_c" in line:
+            raise ValueError("Unexpected USB sample marker")
         if len(line)>180 or not line.startswith(ALLOWED):
             raise ValueError("Unknown record")
     return text, sample
@@ -88,6 +104,51 @@ def persist(body, folder):
     if path.read_bytes()!=body:
         raise OSError("Readback error")
     return path
+
+def persist_series(frames, folder):
+    """An incomplete series never appears as a successful top-level report."""
+    folder.mkdir(parents=True, exist_ok=True)
+    if folder.resolve()!=folder or folder.is_symlink() or folder.is_junction():
+        raise ValueError("Unexpected output folder")
+    series = folder / (datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".frames")
+    series.mkdir()
+    for index, body in enumerate(frames):
+        path=series / f"{index:02d}.txt"
+        with path.open("xb") as f:
+            f.write(body)
+        if path.read_bytes()!=body:
+            raise OSError(f"第 {index} 帧回读不一致")
+    print("已逐帧保存并核对",series,flush=True)
+
+def wifi_info(body):
+    line=body.splitlines()[2]
+    m=C8.fullmatch(line) or C7.fullmatch(line) or C6.fullmatch(line)
+    if not m:
+        return ""
+    digest=m[5].decode()
+    status="服务运行中" if m[6]==b"1" else "未确认服务在运行"
+    if digest=="unknown": name="未读到 Wi-Fi 驱动文件，可单独验证 USB"
+    elif digest=="9e1340f2fa12dc0d02cc329f4d3e6964a7057413d6b30d39ec9ca7f328ed24bf":
+        name="Q5 顺序修复内核"
+    elif digest=="c2a809d9ca8560f112ad4ebd57bdf49e7bc67f2f0b4055afe4725812c3d68194":
+        name="Q4 轮询版内核"
+    elif digest=="ae289094f2eb82a099c96c2d7e5e8c693c446f94e6efa252ac32b64e6254a5ca":
+        name="Q2 内核"
+    elif digest=="89ebd37262a0312e7eeefe388325f0e9b6d843be64f7e88a1899f7f35526af87":
+        name="旧包，不能计作新版实测"
+    else: name="其他版本"
+    info=f"X: 驱动文件 {digest[:8]}（{name}），{status}。"
+    for row in body.splitlines()[3:4]:
+        app="Q4" if line.startswith((b"usb_c7 ",b"usb_c8 ")) else "Q3"
+        q=(Q4 if app=="Q4" else Q3).fullmatch(row)
+        if not q: break
+        source,state,code,stage,scans,bss,err=map(int,q.groups())
+        start=("未加载","本次已启动包内驱动","只读已有驱动","已释放文件，未启动")[source]
+        verdict=("尚未结束","扫描完成","测试失败","记录不完整","扫描中止")[state]
+        count=str(bss) if bss>=0 else "未知"
+        if digest=="9e1340f2fa12dc0d02cc329f4d3e6964a7057413d6b30d39ec9ca7f328ed24bf": app="Q5"
+        info+=f"\n{app} {start}，{verdict}。阶段 {stage}，扫描 {scans} 次，热点 {count}，错误 {err}，Win32 {code}。"
+    return info
 
 P=c.POINTER
 ptr=c.c_void_p
@@ -142,7 +203,7 @@ class Link:
         self.read=api(usb,"WinUsb_ReadPipe",w.BOOL,ptr,u8,ptr,u32,P(u32),ptr)
         self.write=api(usb,"WinUsb_WritePipe",w.BOOL,ptr,u8,ptr,u32,P(u32),ptr)
 
-    def interfaces(self):
+    def interfaces(self,pattern=PATH):
         size=u32()
         rc=self.size(c.byref(size),c.byref(self.guid),None,0)
         if rc or not 0<size.value<=65536: raise OSError(f"Interface size: {rc}")
@@ -150,7 +211,7 @@ class Link:
         rc=self.paths(c.byref(self.guid),None,buf,len(buf),0)
         if rc==26: return [] # list changed; query again during the next poll
         if rc: raise OSError(f"Interface list: {rc}")
-        return [x for x in buf[:].split("\0") if PATH.fullmatch(x)]
+        return [x for x in buf[:].split("\0") if pattern.fullmatch(x)]
 
     def presence(self):
         # PnP status only. Ignore unrelated devices and never print identifiers.
@@ -196,9 +257,13 @@ class Link:
                 check(self.policy(handle,ep,3,c.sizeof(timeout),c.byref(timeout)),"Timeout policy")
             body,sample=self._read_frame(handle,ep_in)
             try:
+                marker=body[len(HEADER):].split(b" ",1)[0]
+                keep=marker in (b"usb_c6",b"usb_c7",b"usb_c8")
                 if sample is not None:
+                    version=marker[-2:].decode("ascii").upper()
+                    frames=[body]
                     if sample!=(0,b"00000000"):
-                        raise ValueError("C5 未从第 0 轮开始，已停止。")
+                        raise ValueError(f"{version} 未从第 0 轮开始，已停止。")
                     used=set()
                     previous=body.splitlines()[3:-1]
                     for index in range(1,samples):
@@ -206,14 +271,18 @@ class Link:
                         nonce=_challenge(used)
                         self._send(handle,ep_out,NEXT+nonce+b"\n","NEXT")
                         body,sample=self._read_frame(handle,ep_in)
-                        if sample!=(index,nonce):
-                            raise ValueError(f"C5 第 {index} 轮序号或回显不符，已停止。")
+                        if sample!=(index,nonce) or not body.startswith(HEADER+marker+b" "):
+                            raise ValueError(f"{version} 第 {index} 轮版本、序号或回显不符，已停止。")
+                        if keep: frames.append(body)
                         current=body.splitlines()[3:-1]
                         if samples>2:
                             change="诊断已更新" if current!=previous else "诊断无变化"
                             print(f"已回显 {index+1}/{samples}　{change}",flush=True)
                         previous=current
-                    print(f"电脑已核实 C5 双向回显，共 {samples} 帧。",flush=True)
+                    print(f"电脑已核实 {version} 双向回显，共 {samples} 帧。",flush=True)
+                    if keep:
+                        persist_series(frames,folder)
+                        print(wifi_info(body),flush=True)
                 report=persist(body,folder)
                 print("已接收并校验报告",report,flush=True)
                 self._send(handle,ep_out,ACK,"ACK")
@@ -224,12 +293,17 @@ class Link:
             if handle.value: self.free(handle)
             self.close(f)
 
-def listen(seconds,samples=2):
+def listen(seconds,samples=2,include_uefi=False):
     _check_samples(samples)
     link=Link()
     end=time.monotonic()+seconds
     previous=link.presence()
-    print(f"等待 OP13 USB-C 直连。C5 将校验 {samples} 帧，旧版仅接收 1 帧。",flush=True)
+    if include_uefi:
+        import uefi_link
+        firmware=uefi_link.Firmware()
+        handled=None
+        print("同时等 UEFI 和 WinPE。可先在高级工具里测 USB-C，也能直接进 02。",flush=True)
+    print(f"等待 OP13 USB-C 直连。C8/C7/C6/C5 校验 {samples} 帧，C1–C4 仅接收 1 帧。",flush=True)
     if previous: print("起始 USB 状态（不作为新连接）：",previous,flush=True)
     error=""
     while time.monotonic()<end:
@@ -238,6 +312,20 @@ def listen(seconds,samples=2):
             print(datetime.now().strftime("%H:%M:%S"),"USB 状态变化：",now,flush=True)
             previous=now
         devices=link.interfaces()
+        if include_uefi:
+            paths=firmware.interfaces()
+            if len(paths)>1 or (devices and paths):
+                raise ValueError("同时检测到多个调试接口，已停止。")
+            if not paths:
+                handled=None
+            elif paths[0]!=handled:
+                handled=paths[0]
+                try:
+                    uefi_link.receive_once(firmware,paths[0])
+                except (OSError,ValueError) as exc:
+                    print(f"UEFI 握手未完成（{exc}）。等待重新连接或进入 WinPE。",flush=True)
+                else:
+                    print("UEFI 已通过。拔线回主菜单，选 02，先测 Wi-Fi，再运行 USB-C8。",flush=True)
         if len(devices)>1: raise ValueError("检测到多个同名测试接口，已停止。")
         if devices:
             try:
@@ -290,7 +378,7 @@ if __name__=="__main__":
     p.add_argument("--test",action="store_true")
     p.add_argument("--wait",type=int,default=300)
     p.add_argument("--samples",type=int,default=2,choices=range(2,MAX_SAMPLES+1),
-                   help="C5 报告总帧数，旧版固定为 1 帧")
+                   help="C8/C7/C6/C5 报告总帧数，旧版固定为 1 帧")
     opt=p.parse_args()
     if not 1<=opt.wait<=7200: p.error("--wait 1..7200")
     try:

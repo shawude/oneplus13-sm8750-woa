@@ -1,0 +1,50 @@
+"""C8 retains the Q4 numeric schema with Q4R and Q5 drivers."""
+from pathlib import Path
+from contextlib import redirect_stdout
+import io
+import tempfile
+import unittest
+from unittest.mock import patch, Mock
+import uefi_link
+from test_c5_host import Phone,NEXT,ACK
+from test_c7_host import frame as c7
+from test_usb import FAKE_PATH
+import host_link as h
+
+Q5=b"9e1340f2fa12dc0d02cc329f4d3e6964a7057413d6b30d39ec9ca7f328ed24bf"
+Q4=b"c2a809d9ca8560f112ad4ebd57bdf49e7bc67f2f0b4055afe4725812c3d68194"
+def frame(n=0,echo=b"00000000"):
+    return c7(n,echo).replace(b"usb_c7 ",b"usb_c8 ",1).replace(Q4,Q5,1)
+
+class Host8(unittest.TestCase):
+    def test_compatible_receiver(self):
+        with tempfile.TemporaryDirectory() as d,patch.object(h.secrets,"randbelow",return_value=0xabcdef00),redirect_stdout(io.StringIO()) as log:
+            phone=Phone(frame(),frame(1,b"ABCDEF01"))
+            path=phone.receive(FAKE_PATH,Path(d).resolve())
+            self.assertEqual(phone.writes,[NEXT,ACK])
+            self.assertIn("Q5",log.getvalue())
+            self.assertIn("测试失败",log.getvalue())
+            self.assertIn(b"wifi_q4 ",path.read_bytes())
+            self.assertIn(b"usb_c8 ",path.read_bytes())
+
+    def test_same_listener_switches_once(self):
+        pc=Mock()
+        pc.presence.return_value=()
+        pc.interfaces.side_effect=[[],[],[],[FAKE_PATH]]
+        pc.receive.return_value.read_text.return_value="sample"
+        fw=Mock()
+        fw.interfaces.side_effect=[["firmware"],["firmware"],[],[]]
+        with patch.object(h,"Link",return_value=pc),patch.object(uefi_link,"Firmware",return_value=fw),\
+             patch.object(uefi_link,"receive_once") as handshake,patch.object(h.time,"sleep"),redirect_stdout(io.StringIO()):
+            self.assertTrue(h.listen(10,2,include_uefi=True))
+            handshake.assert_called_once_with(fw,"firmware")
+            pc.receive.assert_called_once_with(FAKE_PATH,samples=2)
+
+    def test_no_interleaving(self):
+        with tempfile.TemporaryDirectory() as d,patch.object(h.secrets,"randbelow",return_value=0xabcdef00):
+            for a,b in [(frame(),c7(1,b"ABCDEF01")),(c7(),frame(1,b"ABCDEF01"))]:
+                phone=Phone(a,b)
+                self.assertRaises(ValueError,phone.receive,FAKE_PATH,Path(d).resolve())
+                self.assertEqual(phone.writes,[NEXT])
+            self.assertFalse(list(Path(d).iterdir()))
+if __name__=="__main__":unittest.main()

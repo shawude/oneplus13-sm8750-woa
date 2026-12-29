@@ -13,7 +13,7 @@ extern "C" void *memset(void *d,int c,size_t n){
 static bool match(const BYTE *p,const BYTE *q,DWORD n){while(n--)if(*p++!=*q++)return false;return true;}
 static bool runningFromRAM=false,pe=false;
 static bool isTargetPE(){return pe;}
-static unsigned starts,stops,readers,closes,enables,lines,mode;
+static unsigned starts,stops,readers,closes,enables,lines,mode,rundowns;
 static void logline(const WCHAR *s,DWORD=0){if(lstrlenW(s)>220)ExitProcess(__LINE__);++lines;}
 #define MUST(x) do{if(!(x))ExitProcess(__LINE__);}while(false)
 static ULONG fakeStart(CONTROLTRACE_ID *id,const WCHAR*,EVENT_TRACE_PROPERTIES *p){
@@ -25,6 +25,9 @@ static ULONG fakeStop(CONTROLTRACE_ID id,const WCHAR *s,EVENT_TRACE_PROPERTIES*,
     MUST(id==17&&!s&&cmd==EVENT_TRACE_CONTROL_STOP);++stops;return 0;
 }
 static ULONG fakeEnable(CONTROLTRACE_ID id,const GUID *g,ULONG cmd,UCHAR level,ULONGLONG mask,ULONGLONG,ULONG,void*){
+    if(cmd==EVENT_CONTROL_CODE_CAPTURE_STATE){
+        MUST(id==17&&g->Data1==0x49b12c7c&&mask==0x81);++rundowns;return 0;
+    }
     MUST(id==17&&cmd==EVENT_CONTROL_CODE_ENABLE_PROVIDER&&level==4);
     MUST((g->Data1==0xe98ebdbf&&mask==0xc5)||(g->Data1==0x49b12c7c&&mask==0x81));
     ++enables;return mode==4?ERROR_ACCESS_DENIED:0;
@@ -97,5 +100,23 @@ extern "C" __declspec(noreturn) void entry(){
     lines=0;stopUfxTrace();stopUfxTrace();
     MUST(stops==5&&readers==closes&&lines<95&&lines>=80);
     MUST(!lstrcmpW(ufxSummary(),L"ETW 146/3 S init.c:42 C0000034"));
+    sampleUfxState();MUST(!rundowns);
+    startUfxTrace();sampleUfxState();MUST(rundowns==1);
+    const DWORD ctrl[]={0,0x80000000,0,0x00500000};
+    const DWORD power[]={0,0,1,1,2,3};
+    const char event[]="Bus\0in\0BusActivation\0XXXXXXXX";
+    emit(syn,304,(const char*)ctrl,sizeof(ctrl));
+    emit(syn,305,(const char*)power,sizeof(power));
+    emit(ufx,110,event,sizeof(event)-1);
+    emit(ufx,111,event,3);
+    emit(syn,304,(const char*)ctrl,sizeof(ctrl)-1);
+    emit(syn,305,(const char*)power,sizeof(power)-1);
+    emit(syn,301,"omit",4);
+    MUST(report.events==7&&report.malformed==3&&report.unknown==1&&!report.failures);
+    MUST(!lstrcmpW(report.device,L"S304 run1 halt1 link4"));
+    MUST(!lstrcmpW(report.activity,L"S305 conn1 port2 state3"));
+    MUST(!lstrcmpW(report.last,L"BusActivation"));
+    stopUfxTrace();sampleUfxState();MUST(rundowns==1);
+    MUST(!lstrcmpW(ufxSummary(),L"ETW 7/0 S304 run1 halt1 link4"));
     ExitProcess(0);
 }

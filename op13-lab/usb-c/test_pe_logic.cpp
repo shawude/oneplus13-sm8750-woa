@@ -156,7 +156,19 @@ extern "C" __declspec(noreturn) void entry(){
     auto owner=lookup(cfg,L"OP13LabPrepared");
     auto product=lookup(cfg,L"ProductString");
     CHECK(owner&&owner->size==sizeof(APP_TAG)&&product&&product->size==sizeof(L"OP13 Link " APP_TAG));
-    CHECK(!lstrcmpW((WCHAR*)owner->data,L"C5"));
+    CHECK(!lstrcmpW((WCHAR*)owner->data,L"C8"));
+    owner->data[2]='7';
+    CHECK(!prepared()&&!configure()&&writes==start);
+    product->data[sizeof(L"OP13 Link C7")-4]='7';
+    CHECK(prepared()&&configure()&&writes==start);
+    owner->data[2]='6';
+    CHECK(!prepared()&&!configure()&&writes==start);
+    product->data[sizeof(L"OP13 Link C6")-4]='6';
+    CHECK(prepared()&&configure()&&writes==start);
+    owner->data[2]='5';
+    CHECK(!prepared()&&!configure()&&writes==start);
+    product->data[sizeof(L"OP13 Link C5")-4]='5';
+    CHECK(prepared()&&configure()&&writes==start);
     // C4 already has both defaults. Verify it and reuse it without writing.
     owner->data[2]='4';
     CHECK(!prepared()&&!configure()&&writes==start);

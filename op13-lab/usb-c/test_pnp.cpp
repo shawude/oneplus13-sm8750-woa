@@ -161,6 +161,13 @@ extern "C" __declspec(noreturn) void entry(){
     s=inspectLinkPnp();
     CHECK(s.query==siblingError && !s.child && s.children==1);
     siblingError=0;
+    LinkPnp empty={};
+    CHECK(!previousLinkEmpty(empty));
+    empty.parent=1;empty.controllerStarted=true;
+    CHECK(previousLinkEmpty(empty));
+    empty.query=CR_FAILURE;CHECK(!previousLinkEmpty(empty));
+    empty.query=0;empty.children=1;CHECK(!previousLinkEmpty(empty));
+    empty.children=0;empty.child=true;CHECK(!previousLinkEmpty(empty));
     cycle=true;
     CHECK(inspectLinkPnp().query==CR_INVALID_NODELIST);
     ExitProcess(0);
