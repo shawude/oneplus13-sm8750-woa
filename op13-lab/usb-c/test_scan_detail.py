@@ -17,6 +17,12 @@ class Details(unittest.TestCase):
         self.assertIn("过滤器",h.scan_detail([STALL.replace(b"sel=0",b"sel=1")]))
         self.assertFalse(h.scan_detail([STALL.replace(b"tp=28",b"tp=32")]))
 
+    def test_first_filter_failure(self):
+        first=b"rx_fill stalled=161 sel=1 hp=40 tp=36"
+        second=b"rx_fill stalled=169 sel=1 hp=44 tp=36"
+        self.assertIn("过滤器 161",h.scan_detail([first,second]))
+        self.assertIn("过滤器 169",h.scan_detail([first,b"rx_fill scan_pt=0 rc=0",second]))
+
     def test_submission(self):
         self.assertIn("没有启动确认记录",h.scan_detail([SEND]))
         self.assertIn("没有收到扫描事件",h.scan_detail([SEND,START]))

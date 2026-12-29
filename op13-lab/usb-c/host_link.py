@@ -172,7 +172,7 @@ def scan_detail(rows):
     start=None
     for row in samples:
         m=re.fullmatch(rb"rx_fill stalled=([0-9]{1,3}) sel=([01]) hp=([0-9]{1,9}) tp=([0-9]{1,9})",row)
-        if m and m[3]!=m[4]:
+        if m and m[3]!=m[4] and stalled is None:
             stalled=m
         m=re.fullmatch(rb"rx_fill scan_submit rc=(-?[0-9]{1,10}) cr=-?[0-9]{1,6}",row)
         if m:
