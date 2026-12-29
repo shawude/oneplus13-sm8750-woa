@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack")
 
 
 def replace(text, old, new, count=1):
@@ -821,6 +821,204 @@ def scan_io(text):
 		    point, write, read, rxhead, rxtail, ab->ce.ce_pipe[2].buf_sz, peak, dropped);''')
 
 
+def setup_reply(text):
+    """Check the 110e HTT version before using the longer setup message.
+
+    Wire definitions: OnePlusOSS SM8750 fw-api/fw/htt.h, HTT 3.68,
+    htt_sring_setup_t and htt_sring_setup_done_t. Only the 6 LMAC
+    setup commands can request a completion. The HTC TX callback still
+    owns successful sends; a setup failure cannot free its buffer.
+    """
+    before = 'void ath12k_dp_htt_htc_t2h_msg_handler('
+    helper = r'''/* OP13 HTT reply begin */
+struct op13_htt_pending {
+	struct ath12k_base *owner;
+	struct completion done;
+	u32 match, status;
+	int supported;
+};
+static struct op13_htt_pending op13_reply;
+
+static bool op13_extended_setup(struct ath12k_base *ab, struct ath12k_dp *dp)
+{
+	return ab->id.device == 0x110e && dp->htt_tgt_ver_major == 3 &&
+	       dp->htt_tgt_ver_minor >= 68;
+}
+
+static void op13_on_setup(struct ath12k_base *ab, const u8 *bytes, unsigned int n)
+{
+	__le32 raw;
+	if (n != sizeof(raw) || !ab || ab != op13_reply.owner ||
+	    completion_done(&op13_reply.done))
+		return;
+	memcpy(&raw, bytes, sizeof(raw));
+	u32 word = le32_to_cpu(raw);
+	if ((word & 0xffffffU) != op13_reply.match)
+		return;
+	op13_reply.status = word >> 24;
+	complete(&op13_reply.done);
+}
+
+static int op13_expect_setup(struct ath12k_base *ab, struct htt_srng_setup_cmd *cmd)
+{
+	if (op13_reply.owner)
+		return -EBUSY;
+	op13_reply.match = (le32_to_cpu(cmd->info0) & 0xffff00U) | 0x1a;
+	op13_reply.status = ~0U;
+	init_completion(&op13_reply.done);
+	op13_reply.owner = ab;
+	cmd->info2 |= cpu_to_le32(HTT_SRNG_SETUP_CMD_INFO2_RESPONSE_REQUIRED);
+	return 0;
+}
+
+static int op13_finish_setup(struct ath12k_base *ab, u32 ring, int transport)
+{
+	if (op13_reply.owner != ab)
+		return transport;
+	long got = !transport && wait_for_completion_timeout(&op13_reply.done, msecs_to_jiffies(250));
+	op13_reply.owner = NULL;
+	if (transport)
+		return transport;
+	if (got)
+		op13_reply.supported = 1;
+	else if (!op13_reply.supported)
+		op13_reply.supported = -1;
+	/* A target that never answered the first request gets the stock
+	 * no-reply path. Do not count this as a successful firmware ACK. */
+	int rc = got ? (op13_reply.status ? -EPROTO : 0) :
+		op13_reply.supported > 0 ? -ETIMEDOUT : 0;
+	ath12k_info(ab, "rx_fill setup=%u ack=%d status=%u rc=%d\n",
+		    ring, !!got, op13_reply.status, rc);
+	return rc;
+}
+/* OP13 HTT reply end. */
+'''
+    text = replace(text, before, helper + before)
+    marker = '\ttype = le32_get_bits(resp->version_msg.version, HTT_T2H_MSG_TYPE);'
+    text = replace(text, marker, r'''	if (skb->len < sizeof(__le32)) {
+		dev_kfree_skb_any(skb);
+		return;
+	}
+''' + marker + r'''
+	if ((unsigned int)type == 0x1a && ab->id.device == 0x110e) {
+		op13_on_setup(ab, skb->data, skb->len);
+		dev_kfree_skb_any(skb);
+		return;
+	}''')
+    start = text.index('int ath12k_dp_tx_htt_srng_setup(')
+    end = text.index('\n}',start)
+    fn = text[start:end]
+    fn = replace(fn,'int len = sizeof(*cmd);',r'''bool extended = op13_extended_setup(ab, dp);
+	_Static_assert(sizeof(*cmd) == 52, "Verify the HTT setup extension");
+	int len = sizeof(*cmd) + (extended ? sizeof(__le32) : 0);''')
+    fn = replace(fn,'cmd = (struct htt_srng_setup_cmd *)skb->data;',
+                 '''cmd = (struct htt_srng_setup_cmd *)skb->data;
+	/* The added IPA thresholds and the enable bit remain zero. */
+	memset(cmd, 0, len);''')
+    mark = '\tath12k_info(ab, "htt_cfg ring='
+    fn = replace(fn,mark,r'''	if (extended) {
+		if (ring_id == HAL_SRNG_SW2RXDMA_BUF0 && !op13_reply.owner)
+			op13_reply.supported = 0;
+		if (op13_reply.supported >= 0) {
+			ret = op13_expect_setup(ab, cmd);
+			if (ret)
+				goto err_free;
+		}
+	}
+''' + mark)
+    send = r'''	if (!ret && ab->id.device == 0x110e)
+		return op13_sample_htt(ab, dp->eid, ring_id, 0);'''
+    fn = replace(fn,send,r'''	if (ret && extended)
+		op13_finish_setup(ab, ring_id, ret);
+	if (!ret && ab->id.device == 0x110e) {
+		int rc = op13_sample_htt(ab, dp->eid, ring_id, 0);
+		return extended ? op13_finish_setup(ab, ring_id, rc) : rc;
+	}''')
+    return text[:start]+fn+text[end:]
+
+
+def wmi_echo(text):
+    """Compare a standard local firmware echo before/after RX setup."""
+    marker = "static void ath12k_wmi_op_rx(struct ath12k_base *ab, struct sk_buff *skb)"
+    helper = r'''/* OP13 WMI echo begin */
+static struct op13_echo {
+	struct ath12k_base *owner;
+	struct completion done;
+	u32 value;
+	int enabled;
+} op13_echo;
+
+static void op13_on_echo(struct ath12k_base *ab, const u8 *data, unsigned n)
+{
+	__le32 pair[2];
+	if (n != sizeof(pair) || !ab || op13_echo.owner != ab ||
+	    completion_done(&op13_echo.done))
+		return;
+	memcpy(pair, data, sizeof(pair));
+	if (le32_get_bits(pair[0], WMI_TLV_TAG) == WMI_TAG_ECHO_EVENT &&
+	    le32_get_bits(pair[0], WMI_TLV_LEN) == sizeof(__le32) &&
+	    le32_to_cpu(pair[1]) == op13_echo.value)
+		complete(&op13_echo.done);
+}
+
+void op13_check_echo(struct ath12k_base *ab, int point)
+{
+	if (!ab || ab->id.device != 0x110e || op13_echo.owner ||
+	    (point && !op13_echo.enabled))
+		return;
+	if (!point)
+		op13_echo.enabled = 0;
+	struct ath12k_wmi_pdev *wmi = &ab->wmi_ab.wmi[0];
+	__le32 payload[2];
+	struct sk_buff *skb = ath12k_wmi_alloc_skb(&ab->wmi_ab, sizeof(payload));
+	if (!skb)
+		return;
+	payload[0] = ath12k_wmi_tlv_cmd_hdr(WMI_TAG_ECHO_CMD, sizeof(payload));
+	payload[1] = cpu_to_le32(++op13_echo.value);
+	memcpy(skb->data, payload, sizeof(payload));
+	init_completion(&op13_echo.done);
+	op13_echo.owner = ab;
+	int ret = -EAGAIN;
+	/* Only try to queue if the transport can take the packet. A timeout
+	 * of this optional measurement must not replace the real scan error. */
+	for (int i = 0; i < 100 && ret == -EAGAIN; ++i) {
+		if (test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags)) {
+			ret = -ESHUTDOWN;
+			break;
+		}
+		ret = ath12k_wmi_cmd_send_nowait(wmi, skb, WMI_ECHO_CMDID);
+		if (ret == -EAGAIN)
+			msleep(1);
+	}
+	if (ret)
+		dev_kfree_skb(skb);
+	long got = !ret && wait_for_completion_timeout(&op13_echo.done, msecs_to_jiffies(300));
+	op13_echo.owner = NULL;
+	op13_echo.enabled = !!got;
+	ath12k_info(ab, "rx_fill echo_pt=%d submit=%d ack=%d cr=%d\n",
+		    point, ret, !!got, ab->htc.endpoint[ATH12K_HTC_EP_2].tx_credits);
+}
+/* OP13 WMI echo end. */
+
+'''
+    text = replace(text,marker,helper+marker)
+    return replace(text, '\tcase WMI_PDEV_SET_HW_MODE_RESP_EVENTID:',
+                   '''	case WMI_ECHO_EVENTID:
+		op13_on_echo(ab, skb->data, skb->len);
+		break;
+	case WMI_PDEV_SET_HW_MODE_RESP_EVENTID:''')
+
+
+def ring_echo(text):
+    return replace(text,'\tint ret = op13_configure_rings(ab);',r'''	extern void op13_check_echo(struct ath12k_base *, int);
+	struct ath12k_dp *dp = ath12k_ab_to_dp(ab);
+	ath12k_info(ab, "rx_fill htt_version=%u.%u\n",
+		    dp->htt_tgt_ver_major, dp->htt_tgt_ver_minor);
+	op13_check_echo(ab, 0);
+	int ret = op13_configure_rings(ab);
+	op13_check_echo(ab, ret ? 2 : 1);''')
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -844,7 +1042,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+f.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    ce2room = profile == "ce2room"
+    ringack = profile == "ringack"
+    ce2room = ringack or profile == "ce2room"
     pjzstock = ce2room or profile == "pjzstock"
     postlast = pjzstock or profile == "postlast"
     compact = postlast or profile == "compact"
@@ -878,7 +1077,8 @@ def stage(root, out, profile):
             result = drain_wmi(s)
             if modeack: result = mode_response(result)
             if scanfull: result = scan_events(result)
-            return scan_io(result) if ce2room else result
+            if ce2room: result = scan_io(result)
+            return wmi_echo(result) if ringack else result
         edit(src / "wmi.c", wmi)
     if ordered:
         edit(ath / "src" / "nw_mac80211.c", defer_station)
@@ -893,7 +1093,8 @@ def stage(root, out, profile):
         traced = trace_htt(s, quiet)
         if polling: traced = polled_htt(traced)
         if paired: traced = paired_htt(traced)
-        return require_consumed(traced) if compact else traced
+        if compact: traced = require_consumed(traced)
+        return setup_reply(traced) if ringack else traced
     edit(src / "dp_htt.c", htt)
     aligned = quiet or profile == "aligned"
     def rx(s):
@@ -903,7 +1104,8 @@ def stage(root, out, profile):
         if delayed: traced = late_seed(traced)
         if scanrings: traced = scan_rings(traced)
         if compact: traced = compact_rings(traced)
-        return publish_after_config(traced) if postlast else traced
+        if postlast: traced = publish_after_config(traced)
+        return ring_echo(traced) if ringack else traced
     edit(src / "dp_rx.c", rx)
     if aligned:
         edit(src / "dp_mon.c", lambda s: align_rx(s, True))
