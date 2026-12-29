@@ -52,6 +52,8 @@ def build(arch, source, tag=""):
     run(LLVM / "llvm-rc.exe", "/FO", "payload.res", "payload.rc", cwd=out)
     triple = "aarch64" if arch == "arm64" else "x86_64"
     opts = ["-DOP13_TEST"] if arch == "x64" else []
+    if tag==rel.TAG and rel.PROFILE.display250:
+        opts+=["-DOP13_DISPLAY250=1"]
     inc = SDK / "Include" / VER
     for d in (out, VC, inc / "ucrt", inc / "shared", inc / "um"):
         opts += ["-isystem", d]

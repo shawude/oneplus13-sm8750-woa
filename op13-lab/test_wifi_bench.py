@@ -80,7 +80,7 @@ extern "C" void entry(){
 def main():
     src=(b.ROOT/"WifiRun.cpp").read_text("utf8")
     body=src[src.index('static bool advance('):src.index('static bool finalResult(')]
-    body+=src[src.index('static DWORD returnAfterTest('):src.index('\n#endif\nstatic DWORD bench()')]
+    body+=src[src.index('static DWORD returnAfterTest('):src.index('\n#endif\n#ifdef OP13_DISPLAY250')]
     with TemporaryDirectory() as t:
         out=Path(t)
         (out/'model.cpp').write_bytes((PREFIX+body+MAIN).encode())

@@ -505,9 +505,14 @@ static LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
 [[maybe_unused]] static int gui() {
     SetProcessDPIAware();
     int sw=GetSystemMetrics(SM_CXSCREEN),sh=GetSystemMetrics(SM_CYSCREEN);
+#ifdef OP13_DISPLAY250
+    scale=250;
+    if (px(380)>sh-72) scale=(sh-72)*100/380;
+#else
     scale=sh*100/590;
     if (scale>230) scale=230;
     if (scale<100) scale=100;
+#endif
     if (px(620)>sw-32) scale=(sw-32)*100/620;
     background=CreateSolidBrush(RGB(247,249,252));
     fontTitle=face(29,FW_BOLD);fontBody=face(19,FW_NORMAL);fontSmall=face(16,FW_MEDIUM);

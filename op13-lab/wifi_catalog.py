@@ -8,6 +8,7 @@ class Profile(NamedTuple):
     label: str
     stock: bool = False
     return_on_failure: bool = True
+    display250: bool = False
 
 
 # Only explicit lab selections enable the private Wi-Fi test variants.
@@ -117,6 +118,10 @@ PROFILES = {
         "35f5617abe9ffd2ac710dfe638d95cb101afc03064f372e753c786c794bf03b9",
         "49c00cbe23e142a1625795da2953b1665b9424e76288d814d56b1c61f0d8b9b3",
         "两条 512 项 MAC 队列共用 1024 项缓冲池", stock=True),
+    "Q31": Profile("singlemac",
+        "b26efc360d584e6813946cb4fe2850ace26ee0905769367df7e132a18fd054d5",
+        "95d46f046af6ef9c04df354973d64e20231cf26df1b1829a2f6040063055bfae",
+        "单 MAC 双频被动扫描和 250% 显示", stock=True, display250=True),
 }
 BY_DRIVER = {row.driver:tag for tag,row in PROFILES.items()}
 if len(BY_DRIVER)!=len(PROFILES):

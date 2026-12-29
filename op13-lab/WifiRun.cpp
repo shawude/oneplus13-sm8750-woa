@@ -114,6 +114,24 @@ static DWORD returnAfterTest(PROCESS_INFORMATION &link){
     return 12;
 }
 #endif
+#ifdef OP13_DISPLAY250
+// Run once, from the pinned X: desktop only. Some PE shells override
+// profile values at startup. Keep the display mode and orientation intact.
+static void preferDesktopScale(){
+    if(!SetProcessDPIAware() || GetDpiForSystem()==240)return;
+    const WCHAR path[]=L"X:\\Program Files\\WinXShell\\WinXShell.exe";
+    char hash[65];
+    if(!fileDigest(path,hash) || lstrcmpA(hash,OP13_SHELL_PIN))return;
+    WCHAR cmd[]=L"\"X:\\Program Files\\WinXShell\\WinXShell.exe\" -code \"if tonumber(Screen:Get('DPI'))~=250 then Screen:Set('DPI',250) Screen:Adjust() end\"";
+    STARTUPINFOW si={};si.cb=sizeof(si);
+    PROCESS_INFORMATION pi={};
+    if(!CreateProcessW(path,cmd,nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,
+                       L"X:\\Program Files\\WinXShell",&si,&pi))return;
+    CloseHandle(pi.hThread);
+    WaitForSingleObject(pi.hProcess,5000);
+    CloseHandle(pi.hProcess);
+}
+#endif
 static DWORD bench(){
     if(!ready())return 1;
     HANDLE guard=CreateFileW(L"X:\\Op13Lab\\run.once",GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
@@ -122,6 +140,9 @@ static DWORD bench(){
     for(unsigned i=0;i<120&&!running(L"Op13TouchLive");i++)Sleep(500);
     if(!running(L"Op13TouchLive")||running(L"PianoWcn7860"))return 3;
     Sleep(2200);
+#ifdef OP13_DISPLAY250
+    preferDesktopScale();
+#endif
     PROCESS_INFORMATION pi={};
     if(!spawn(wifi,WIFI_PIN,&pi))return 4;
     if(!advance(&pi,L"Op13WifiLab",L"开始诊断",160))return 5;

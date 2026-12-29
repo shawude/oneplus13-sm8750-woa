@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5", "fwreturn", "dualrx", "primary", "plainrx", "twopool")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5", "fwreturn", "dualrx", "primary", "plainrx", "twopool", "singlemac")
 
 
 def replace(text, old, new, count=1):
@@ -1662,6 +1662,105 @@ def count_shared(text):
     return text[:a]+replace(fn,"j < 1024","j < 2 * entries")+text[b:]
 
 
+def single_radio_core(text):
+    old="\t\tret = ath12k_wmi_set_hw_mode(ab, WMI_HOST_HW_MODE_DBS);"
+    text=replace(text,old,r'''		extern bool op13_single_available(struct ath12k_base *);
+		enum wmi_host_hw_mode_config_type mode = WMI_HOST_HW_MODE_DBS;
+		if (ab->id.device == 0x110e) {
+			if (!op13_single_available(ab)) {
+				ath12k_info(ab, "rx_fill single available=0\n");
+				ret = -EOPNOTSUPP;
+				goto err_reo_cleanup;
+			}
+			mode = WMI_HOST_HW_MODE_SINGLE;
+		}
+		ret = ath12k_wmi_set_hw_mode(ab, mode);''')
+    text=replace(text, "/* put hardware to DBS mode */", "/* Select one advertised PHY for both bands on the test board. */")
+    return replace(text,"failed to send dbs mode: %d","failed to set radio mode: %d")
+
+
+def single_radio_wire(text):
+    """Re-use the negotiated service-ready ranges. Never infer support from mode 5."""
+    anchor="int ath12k_wmi_set_hw_mode("
+    text=replace(text,anchor,r'''static struct ath12k_base *op13_single_board;
+
+bool op13_single_available(struct ath12k_base *ab)
+{
+	if (!ab || ab->id.device != 0x110e || ab->hw_rev != ATH12K_HW_QCC2072_HW10 ||
+	    op13_single_board != ab)
+		return false;
+	const struct ath12k_hw_mode_freq_range_arg *range =
+		&ab->wmi_ab.hw_mode_info.freq_range_caps[ATH12K_HW_MODE_SMM][0];
+	return range->low_2ghz_freq && range->low_2ghz_freq <= 2412 &&
+		range->high_2ghz_freq >= 2462 && range->low_5ghz_freq &&
+		range->low_5ghz_freq <= 5180 && range->high_5ghz_freq >= 5825;
+}
+
+'''+anchor)
+    a=text.index("static int ath12k_wmi_hw_mode_caps(")
+    b=text.index("\n}",a)
+    fn=text[a:b]
+    marker="\tsvc_rdy_ext->n_hw_mode_caps = 0;"
+    fn=replace(fn,marker,"\tif (soc->id.device == 0x110e)\n\t\top13_single_board = NULL;\n"+marker)
+    marker="\t\tmode = le32_to_cpu(hw_mode_caps->hw_mode_id);"
+    fn=replace(fn,marker,marker+r'''
+		if (soc->id.device == 0x110e && mode == WMI_HOST_HW_MODE_SINGLE &&
+		    le32_to_cpu(hw_mode_caps->hw_mode_config_type) == WMI_HOST_HW_MODE_SINGLE &&
+		    le32_to_cpu(hw_mode_caps->phy_id_map) == 1)
+			op13_single_board = soc;''')
+    text=text[:a]+fn+text[b:]
+    text=replace(text,"bool sync = ab->id.device == 0x110e && mode == WMI_HOST_HW_MODE_DBS;",
+                 "bool sync = ab->id.device == 0x110e &&\n\t\t(mode == WMI_HOST_HW_MODE_DBS || mode == WMI_HOST_HW_MODE_SINGLE);")
+    text=replace(text,"rx_fill dbs ack=","rx_fill single ack=")
+    scan="int ath12k_wmi_send_scan_start_cmd("
+    text=replace(text,scan,"static bool op13_single_ready(struct ath12k_base *ab);\n\n"+scan)
+    text=replace(text,anchor,r'''static bool op13_single_ready(struct ath12k_base *ab)
+{
+	if (!op13_single_available(ab) || op13_mode.mode != WMI_HOST_HW_MODE_SINGLE ||
+	    op13_mode.status || !completion_done(&op13_mode.done))
+		return false;
+	ath12k_info(ab, "rx_fill mode_ack single=1 mode=%u status=%u\n",
+		    op13_mode.mode, op13_mode.status);
+	return true;
+}
+
+'''+anchor)
+    marker="\t\top13_track = (struct op13_scan_track){"
+    return replace(text,marker,r'''		if (!op13_single_ready(ar->ab))
+			return -EPROTO;
+'''+marker)
+
+
+def band_counts(text):
+    """Only counts leave the PE. No identifiers or signal levels."""
+    marker="static void on_scan_done(struct ieee80211_hw *hw, bool aborted) { (void)hw; nw_sta_scan_done(aborted); }"
+    return replace(text,marker,r'''static void on_scan_done(struct ieee80211_hw *hw, bool aborted)
+{
+	(void)hw;
+	if (!aborted) {
+		unsigned b24=0, b5=0, other=0;
+		int n=nw_wifi_bss_count();
+		if (n>=0 && n<=48) {
+			for (int i=0;i<n;i++) {
+				struct nw_bss_info b;
+				if (nw_wifi_bss_get(i,&b)) {
+					other++;
+					continue;
+				}
+				if (b.freq_mhz>=2412 && b.freq_mhz<=2484)
+					b24++;
+				else if (b.freq_mhz>=4900 && b.freq_mhz<5925)
+					b5++;
+				else
+					other++;
+			}
+			lx_log(6, "rx_fill bands count=%u b24=%u b5=%u other=%u", (unsigned)n,b24,b5,other);
+		}
+	}
+	nw_sta_scan_done(aborted);
+}''')
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -1686,9 +1785,10 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+dst.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
+    singlemac = profile == "singlemac"
     twopool = profile == "twopool"
     plainrx = twopool or profile == "plainrx"
-    primary = profile == "primary"
+    primary = singlemac or profile == "primary"
     dualrx = plainrx or primary or profile == "dualrx"
     fwreturn = dualrx or profile == "fwreturn"
     upper5 = fwreturn or profile == "upper5"
@@ -1732,7 +1832,7 @@ def stage(root, out, profile):
         def mac(s):
             result = scan_progress(s) if scanfull else call_scan_rings(s) if scanrings else scan_refill(s)
             if postlast: result = observe_start(result)
-            if primary: return primary_band(dual_scan(result))
+            if primary and not singlemac: return primary_band(dual_scan(result))
             if dualrx: return dual_scan(result)
             return upper_scan(result) if upper5 else result
         edit(src / "mac.c", mac)
@@ -1747,7 +1847,8 @@ def stage(root, out, profile):
             if ringack: result = wmi_echo(result)
             if eachring: result = trace_control_steps(result)
             if macorder: result = mac_cursors(result)
-            if primary: result = primary_band(dual_wire(result))
+            if singlemac: result = single_radio_wire(dual_wire(result))
+            elif primary: result = primary_band(dual_wire(result))
             elif dualrx: result = dual_wire(result)
             elif upper5: result = upper_scan_wire(result)
             if fwreturn: result = mac_slot_counts(result)
@@ -1755,9 +1856,10 @@ def stage(root, out, profile):
         edit(src / "wmi.c", wmi)
     if ordered:
         edit(ath / "src" / "nw_mac80211.c", defer_station)
-        edit(src / "core.c", ordered_core)
+        edit(src / "core.c", lambda s: single_radio_core(ordered_core(s)) if singlemac else ordered_core(s))
     def worker(s):
         if ordered: s = ordered_worker(s)
+        if singlemac: s = band_counts(s)
         return transport_status(s) if modeack else s
     edit(ath / "src" / "nw_wifi.c", lambda s: replace(worker(s),
         'lx_log(3, "stuck: asking for the RAM dump: %d", mhi_force_rddm_mode(ath12k_pci_priv(ab)->mhi_ctrl));',

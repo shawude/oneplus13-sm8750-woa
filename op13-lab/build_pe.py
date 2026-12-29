@@ -139,6 +139,10 @@ def main():
         usb_tag="C11"
         usb=HERE/"out"/usb_tag/"C11.exe"
         usb_hash="804f7a57e76b56b1bc506fcffe90461f2ed54fd3aa3d76c9ed27de7377f4dd1b"
+    if release.PROFILE.display250 and opt.wifi_bench:
+        check(opt.usb_c11, "Scaled bench requires the DPI-reporting C11 client")
+        usb=HERE/"out"/"display250"/"C11"/"C11.exe"
+        usb_hash="3c1d42e96fdec502c77eeb7aa774699e7e4758966f4bded7c1cfbea5823aeac1"
     usb_name=f"USB-{usb_tag}.exe"
     check(transfer.digest(usb)==usb_hash,"USB-C app checksum mismatch")
     original=WIM
@@ -218,6 +222,12 @@ if errorlevel 1 (
             p.check_returncode()
         return p.stdout
 
+    if release.PROFILE.display250:
+        check(opt.from_01, "Display settings require the checked PE 01")
+        from pe_display import display_files
+        changes,display_expected=display_files(out,original,WIMLIB)
+        commands.extend(changes)
+        extract.update(display_expected)
     if opt.wifi_bench:
         from wifi_bench import smoke_files
         additions,expected=smoke_files(out,original,WIMLIB,release,usb_tag,usb,usb_hash)
@@ -238,6 +248,12 @@ if errorlevel 1 (
     check(digest(out/"internal"/APP.name)==release.APP_HASH,"Internal app mismatch")
     check(digest(verify/usb_name)==usb_hash and digest(verify/APP.name)==release.APP_HASH and
           digest(verify/"PianoWcn7860.sys")==release.DRIVER_HASH,"Version mismatch")
+    if release.PROFILE.display250:
+        from pe_display import Offline
+        registry=Offline()
+        for path in display_expected:
+            registry.verify(verify/Path(path).name)
+        print("Verified the final WIM: both desktop profiles set to 250%",flush=True)
     print("Updating a local image copy...",flush=True)
     shutil.copyfile(BASE,staging)
     replace_wim(staging,dest)

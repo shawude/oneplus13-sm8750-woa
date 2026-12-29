@@ -14,6 +14,9 @@ def smoke_files(out, original, wimlib, release, usb_tag, usb, usb_hash):
     app=out/"WifiRun.exe"
     (out/"run_pins.h").write_text(f'#define WIFI_PIN "{release.APP_HASH}"\n#define USB_PIN "{usb_hash}"\n#define USB_TAG L"{usb_tag}"\n',encoding="ascii")
     opts=[v for d in (out,b.VC,inc/"ucrt",inc/"shared",inc/"um") for v in ('-isystem',d)]
+    if release.PROFILE.display250:
+        from pe_display import SHELL_SHA
+        opts+=["-DOP13_DISPLAY250=1",f'-DOP13_SHELL_PIN="{SHELL_SHA}"']
     if release.PROFILE.return_on_failure:
         opts+=["-DOP13_RETURN_ON_FAILURE"]
     sp.run([b.LLVM/"clang++.exe","--target=aarch64-pc-windows-msvc","-std=c++17","-O2",
