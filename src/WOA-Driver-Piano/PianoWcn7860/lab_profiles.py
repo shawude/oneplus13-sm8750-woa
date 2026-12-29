@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply")
 
 
 def replace(text, old, new, count=1):
@@ -1121,6 +1121,51 @@ def summarize_setup(text):
 	op13_echo_summary(ab);''')
 
 
+def prime_after_common(text):
+    """Send the firmware supply ring first, then fill it before either MAC."""
+    start = text.index('static int op13_configure_rings(')
+    stop = text.index('\n}',start)
+    part = text[start:stop]
+    marker = '\tif (ab->hw_params->rx_mac_buf_ring) {'
+    part = replace(part,marker,r'''	if (ab->id.device == 0x110e) {
+		extern void op13_check_echo(struct ath12k_base *, int);
+		struct hal_srng *pool = &ab->hal.srng_list[HAL_SRNG_SW2RXDMA_BUF0];
+		dma_rmb();
+		if (!pool->initialized || pool->ring_dir != HAL_SRNG_DIR_SRC ||
+		    !(pool->flags & HAL_SRNG_FLAGS_LMAC_RING) || !pool->u.src_ring.tp_addr ||
+		    pool->u.src_ring.hp || READ_ONCE(*pool->u.src_ring.tp_addr))
+			return -EBUSY;
+		ret = op13_scan_refill(ab);
+		if (ret || !pool->u.src_ring.hp)
+			return ret ? ret : -EIO;
+		op13_check_echo(ab, 1600);
+	}
+
+''' + marker)
+    text = text[:start]+part+text[stop:]
+    old = r'''	if (!ret && (s->u.src_ring.hp || READ_ONCE(*s->u.src_ring.tp_addr)))
+		ret = -EBUSY;
+	if (!ret)
+		ret = op13_scan_refill(ab);
+'''
+    text = replace(text,old,'')
+    return replace(text,'rx_fill posted_after_config hp=', 'rx_fill before_mac hp=')
+
+
+def check_all_replies(text):
+    # The first shared-ring response on PJZ110 reported a different ID.
+    # Keep each match strict. Do not drop the request bit for the MACs.
+    old = r'''		if (op13_reply.supported >= 0) {
+			ret = op13_expect_setup(ab, cmd);
+			if (ret)
+				goto err_free;
+		}'''
+    new = r'''		ret = op13_expect_setup(ab, cmd);
+		if (ret)
+			goto err_free;'''
+    return replace(text,old,new)
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -1144,7 +1189,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+f.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    eachring = profile == "eachring"
+    supply = profile == "supply"
+    eachring = supply or profile == "eachring"
     ringack = eachring or profile == "ringack"
     ce2room = ringack or profile == "ce2room"
     pjzstock = ce2room or profile == "pjzstock"
@@ -1199,7 +1245,8 @@ def stage(root, out, profile):
         if paired: traced = paired_htt(traced)
         if compact: traced = require_consumed(traced)
         if ringack: traced = setup_reply(traced)
-        return trace_setup_steps(traced) if eachring else traced
+        if eachring: traced = trace_setup_steps(traced)
+        return check_all_replies(traced) if supply else traced
     edit(src / "dp_htt.c", htt)
     aligned = quiet or profile == "aligned"
     def rx(s):
@@ -1211,7 +1258,8 @@ def stage(root, out, profile):
         if compact: traced = compact_rings(traced)
         if postlast: traced = publish_after_config(traced)
         if ringack: traced = ring_echo(traced)
-        return summarize_setup(traced) if eachring else traced
+        if eachring: traced = summarize_setup(traced)
+        return prime_after_common(traced) if supply else traced
     edit(src / "dp_rx.c", rx)
     if aligned:
         edit(src / "dp_mon.c", lambda s: align_rx(s, True))

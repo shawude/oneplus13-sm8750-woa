@@ -1,9 +1,10 @@
 """Read only the expected local Peach resources. No ADB use during build."""
 from pathlib import Path
 import hashlib
+from wifi_catalog import PROFILES
 
 ROOT = Path(__file__).resolve().parent
-STOCK_TAGS = {"Q16", "Q17", "Q18", "Q19"}
+STOCK_TAGS = frozenset(t for t,row in PROFILES.items() if row.stock)
 # Hashes of the seven files on the PJZ110 used in the controlled test.
 # No binaries or device-specific WLAN identity data belong in this tree.
 STOCK = {
