@@ -170,7 +170,7 @@ UefiMain (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
   BOOLEAN                   Registered;
 
   gST->ConOut->ClearScreen (gST->ConOut);
-  Print (L"OnePlus 13  |  v51 GPT  |  WinPE  Q5 + C8  |  temporary RAM boot\r\n");
+  Print (L"OnePlus 13  |  v51 GPT  |  WinPE  Wi-Fi + C8  |  temporary RAM boot\r\n");
   Print (L"Reading the original 1 GiB PE. No partition update.\r\n");
   Disk = Delta = NULL;
   Registered = FALSE;

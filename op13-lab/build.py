@@ -110,7 +110,7 @@ if __name__ == "__main__":
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,20}", args.tag):
         p.error("Invalid output tag")
     if args.tag==rel.TAG and rel.sha(args.driver)!=rel.DRIVER_HASH:
-        p.error("Q5 requires the checked q5-ordered ARM64 driver")
+        p.error(f"{rel.TAG} requires the checked ARM64 driver")
     if (ROOT/"out"/args.tag/"source").exists() or args.tag in ("Q1","Q2","Q3","Q4","Q4R","lab2"):
         p.error("Archived version, use a new tag")
     build("x64", args.driver, args.tag)

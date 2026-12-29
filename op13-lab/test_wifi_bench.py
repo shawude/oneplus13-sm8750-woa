@@ -11,8 +11,9 @@ PREFIX=r'''
 #include "WifiSnapshot.h"
 static int mode,active,clicks;
 static DWORD elapsed;
+static unsigned launches;
 #define CHECK(x) do { if (!(x))ExitProcess(__LINE__); }while(0)
-static DWORD Wait(HANDLE,DWORD ms){elapsed+=ms;return mode==1?WAIT_OBJECT_0:WAIT_TIMEOUT;}
+static DWORD Wait(HANDLE,DWORD ms){elapsed+=ms;return (mode==1||(mode==10&&ms==10000))?WAIT_OBJECT_0:WAIT_TIMEOUT;}
 static HWND Find(LPCWSTR,LPCWSTR){return (HWND)1;}
 static DWORD Thread(HWND,DWORD* pid){*pid=mode==2?21:20;return 1;}
 static HWND Button(HWND h,int id){CHECK(id==1);return (HWND)2;}
@@ -37,6 +38,25 @@ static BOOL Post(HWND h,UINT msg,WPARAM code,LPARAM src){
 #define IsWindowVisible Visible
 #define SendMessageTimeoutW Text
 #define PostMessageW Post
+static bool finalResult(WifiSnapshot *s){
+    s->source=mode==7?2:1;s->state=mode==8?1:2;s->error=-11;s->count=mode==9?4:0;
+    return mode!=11;
+}
+static bool receivedAck(){return mode!=12;}
+static BOOL fakeTitle(HWND,LPCWSTR){return TRUE;}
+static BOOL fakeWindow(HWND){return mode!=13;}
+static BOOL fakeProcess(LPCWSTR path,LPWSTR command,void*,void*,BOOL inherit,DWORD flags,void*,LPCWSTR,void*,void*){
+    CHECK(!lstrcmpW(path,L"X:\\Windows\\System32\\wpeutil.exe"));
+    CHECK(!lstrcmpW(command,L"X:\\Windows\\System32\\wpeutil.exe reboot"));
+    CHECK(!flags&&!inherit);
+    ++launches;
+    return TRUE;
+}
+static BOOL closeTest(HANDLE){return TRUE;}
+#define SetWindowTextW fakeTitle
+#define IsWindow fakeWindow
+#define CreateProcessW fakeProcess
+#define CloseHandle closeTest
 '''
 MAIN=r'''
 extern "C" void entry(){
@@ -46,11 +66,19 @@ extern "C" void entry(){
         CHECK(advance(&p,L"test",L"Y",4)==(mode==0));
         CHECK(clicks==(mode==0)&&elapsed<=400);
     }
+    for(mode=0;mode<=13;mode++){
+        elapsed=launches=0;
+        DWORD r=returnAfterTest(p);
+        CHECK(r==(mode==12?12:0));
+        CHECK(launches==((mode==0||(mode>=3&&mode<=6))?1:0));
+        CHECK(!launches||elapsed>=10000);
+    }
     ExitProcess(0);
 }'''
 def main():
     src=(b.ROOT/"WifiRun.cpp").read_text("utf8")
     body=src[src.index('static bool advance('):src.index('static bool finalResult(')]
+    body+=src[src.index('static DWORD returnAfterTest('):src.index('\n#endif\nstatic DWORD bench()')]
     with TemporaryDirectory() as t:
         out=Path(t)
         (out/'model.cpp').write_bytes((PREFIX+body+MAIN).encode())

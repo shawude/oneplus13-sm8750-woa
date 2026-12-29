@@ -27,6 +27,15 @@ class Host8(unittest.TestCase):
             self.assertIn(b"wifi_q4 ",path.read_bytes())
             self.assertIn(b"usb_c8 ",path.read_bytes())
 
+    def test_bench_versions(self):
+        for tag,digest in [("Q6",b"0a89167a94662062bd340d48a11cfc857308bf3cf27c2dfb1df8969c8a9daff8"),
+                           ("Q7",b"6faf2f9afd86059f5b9d1398f7767db7aa69f669343e51c4c20c9c62258aea5a")]:
+            body=h.parse(frame().replace(Q5,digest))
+            message=h.wifi_info(body)
+            self.assertIn(tag,message)
+            self.assertIn("测试失败",message)
+            self.assertNotIn("Q5",message)
+
     def test_same_listener_switches_once(self):
         pc=Mock()
         pc.presence.return_value=()

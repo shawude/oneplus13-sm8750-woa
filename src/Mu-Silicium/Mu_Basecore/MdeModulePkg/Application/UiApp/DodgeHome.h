@@ -267,13 +267,14 @@ Op13Home (VOID)
   BOOLEAN OldCursor = gST->ConOut->Mode->CursorVisible;
 #if OP13_WIFI_BENCH == 1 && OP13_RAM_PE == 1
   // Only a separately built RAM test image takes this path. No boot
-  // entries or persistent settings are modified. Any key cancels.
+  // entries or persistent settings are modified. Only Volume Up cancels.
   gST->ConOut->ClearScreen (gST->ConOut);
   Print (L"\r\n  OnePlus 13   /   Wi-Fi + USB cable test\r\n");
-  Print (L"  Stay connected to the PC. Any key within 3s: menu.\r\n");
+  Print (L"  Stay connected to the PC. Volume Up within 3s: menu.\r\n");
+  Op13KeyQuiet ();
   for (Index=0;Index<300;++Index) {
     if (!EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn,&Key)) &&
-        (Key.ScanCode!=SCAN_NULL || Key.UnicodeChar!=CHAR_NULL)) {
+        Key.ScanCode==SCAN_UP) {
       break;
     }
     gBS->Stall (10000);

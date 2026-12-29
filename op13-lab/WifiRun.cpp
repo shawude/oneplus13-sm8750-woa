@@ -1,5 +1,5 @@
 // One shot, private, cable-connected OP13 WinPE integration test.
-// This program has no command-line interface, network, disk or driver API.
+// No remote commands, partition operations or access to driver internals.
 // It starts only the two hash-pinned local test apps in this RAM image.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -57,7 +57,7 @@ static bool advance(PROCESS_INFORMATION *pi,const WCHAR *cls,const WCHAR *title,
     }
     return false;
 }
-static bool finalResult(){
+static bool finalResult(WifiSnapshot *copy=nullptr){
     WifiSnapshot s={}; DWORD n=0;
     HANDLE h=CreateFileW(wifiSnapshotPath,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
                          nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
@@ -65,8 +65,50 @@ static bool finalResult(){
     bool ok=GetFileSize(h,nullptr)==sizeof(s)&&ReadFile(h,&s,sizeof(s),&n,nullptr)&&
         n==sizeof(s)&&snapshotValid(s)&&s.state!=0;
     CloseHandle(h);
+    if(ok&&copy)*copy=s;
     return ok;
 }
+#ifdef OP13_RETURN_ON_FAILURE
+static bool receivedAck(){
+    HANDLE h=CreateFileW(L"X:\\OP13-Link-C8\\status.txt",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,
+                       nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if(h==INVALID_HANDLE_VALUE)return false;
+    static WCHAR data[65536];DWORD n=0;
+    DWORD size=GetFileSize(h,nullptr);
+    bool valid=size>=2&&size<sizeof(data)&&!(size&1)&&ReadFile(h,data,size,&n,nullptr)&&n==size;
+    CloseHandle(h);
+    if(!valid||data[0]!=0xfeff)return false;
+    const WCHAR marker[]=L"] ACK verified  0x00000000\r\n";
+    for(DWORD i=1;i+ARRAYSIZE(marker)-1<=n/2;i++){
+        DWORD j=0;
+        while(j+1<ARRAYSIZE(marker)&&data[i+j]==marker[j])++j;
+        if(j+1==ARRAYSIZE(marker))return true;
+    }
+    return false;
+}
+static DWORD returnAfterTest(PROCESS_INFORMATION &link){
+    WifiSnapshot snap={};
+    if(!finalResult(&snap)||snap.source!=1||snap.win32||snap.count>0||
+        !((snap.state==2&&snap.error!=0)||snap.state==4))return 0;
+    for(int i=0;i<400;++i){
+        if(WaitForSingleObject(link.hProcess,500)!=WAIT_TIMEOUT)return 0;
+        if(!receivedAck())continue;
+        // A bounded, local reboot only on a completed, failed scan. Close
+        // the C8 window to stay in PE. Never read commands from USB.
+        HWND w=FindWindowW(L"Op13UsbLab",nullptr);DWORD pid=0;
+        if(!w||!GetWindowThreadProcessId(w,&pid)||pid!=link.dwProcessId)return 0;
+        SetWindowTextW(w,L"报告已确认。10 秒后回安卓。关掉这个窗口可取消。");
+        if(WaitForSingleObject(link.hProcess,10000)!=WAIT_TIMEOUT||!IsWindow(w))return 0;
+        STARTUPINFOW si={};si.cb=sizeof(si);PROCESS_INFORMATION pi={};
+        WCHAR cmd[]=L"X:\\Windows\\System32\\wpeutil.exe reboot";
+        if(!CreateProcessW(L"X:\\Windows\\System32\\wpeutil.exe",cmd,nullptr,nullptr,FALSE,0,
+                           nullptr,L"X:\\Windows\\System32",&si,&pi))return 11;
+        CloseHandle(pi.hThread);CloseHandle(pi.hProcess);
+        return 0;
+    }
+    return 12;
+}
+#endif
 static DWORD bench(){
     if(!ready())return 1;
     HANDLE guard=CreateFileW(L"X:\\Op13Lab\\run.once",GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
@@ -86,8 +128,14 @@ static DWORD bench(){
     if(!spawn(usb,USB_PIN,&pi))return 8;
     if(!advance(&pi,L"Op13UsbLab",L"切换到直连模式",180))return 9;
     // Only offered after all C8 controller, dock, touch, pipe and UFX checks.
-    if(!advance(&pi,L"Op13UsbLab",L"已连电脑",600))return 10;
+    bool signaled=advance(&pi,L"Op13UsbLab",L"已连电脑",600);
+    DWORD status=signaled?0:10;
+#ifdef OP13_RETURN_ON_FAILURE
+    // A user may have completed the physical handshake before the test
+    // launcher observed the button. Only a local ACK can allow a reboot.
+    if(signaled||receivedAck())status=returnAfterTest(pi);
+#endif
     CloseHandle(pi.hProcess);
-    return 0;
+    return status;
 }
 extern "C" __declspec(noreturn) void entry(){ExitProcess(bench());}

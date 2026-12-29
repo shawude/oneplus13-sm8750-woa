@@ -1,6 +1,7 @@
 """One verified source for the WinPE, stick and Ethernet builds."""
 from pathlib import Path
 import hashlib
+import os
 
 ROOT = Path(__file__).resolve().parent
 TAG = "Q5"
@@ -10,13 +11,29 @@ LEGACY_HASH = "89ebd37262a0312e7eeefe388325f0e9b6d843be64f7e88a1899f7f35526af87"
 APP = ROOT / "out" / TAG / "arm64" / "OP13-WiFi.exe"
 APP_HASH = "5060526ab5905a855c187e8cb9ff16066fd64a1e44a258274cc9bf78f66aec70"
 
+# Only opt-in private bench builds select the experimental driver. The
+# installed kit, signed C8 executable and archived Q5 images stay unchanged.
+if os.environ.get("OP13_WIFI_BENCH")=="Q6":
+    TAG="Q6"
+    DRIVER=DRIVER.parent.parent/"q6-paired"/DRIVER.name
+    DRIVER_HASH="0a89167a94662062bd340d48a11cfc857308bf3cf27c2dfb1df8969c8a9daff8"
+    APP=ROOT/"out"/TAG/"arm64"/APP.name
+    APP_HASH="b01ebe49d7eeec83c7ef3ff21b9315c1181b2d329bc0c87badf7596cf07986c6"
+
+if os.environ.get("OP13_WIFI_BENCH")=="Q7":
+    TAG="Q7"
+    DRIVER=DRIVER.parent.parent/"q7-windowed"/DRIVER.name
+    DRIVER_HASH="6faf2f9afd86059f5b9d1398f7767db7aa69f669343e51c4c20c9c62258aea5a"
+    APP=ROOT/"out"/TAG/"arm64"/APP.name
+    APP_HASH="10cb65f6f24103bfd93d529f2827b2f9c513d80f6c892312e90fa5c1c96214df"
+
 def sha(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream,"sha256").hexdigest()
 
 def verify_release(app=APP):
     if sha(app)!=APP_HASH or sha(app.parent/"101.bin")!=DRIVER_HASH:
-        raise ValueError("Q5 程序或驱动不匹配，请重新核对构建产物。")
+        raise ValueError(f"{TAG} 程序或驱动不匹配，请重新核对构建产物。")
     from verify import inspect_app
     inspect_app(app,app.parent/"101.bin")
     return app

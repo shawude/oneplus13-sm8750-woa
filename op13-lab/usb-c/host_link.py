@@ -128,6 +128,10 @@ def wifi_info(body):
     digest=m[5].decode()
     status="服务运行中" if m[6]==b"1" else "未确认服务在运行"
     if digest=="unknown": name="未读到 Wi-Fi 驱动文件，可单独验证 USB"
+    elif digest=="6faf2f9afd86059f5b9d1398f7767db7aa69f669343e51c4c20c9c62258aea5a":
+        name="Q7 首批 256 项"
+    elif digest=="0a89167a94662062bd340d48a11cfc857308bf3cf27c2dfb1df8969c8a9daff8":
+        name="Q6 分批补充接收缓冲区"
     elif digest=="9e1340f2fa12dc0d02cc329f4d3e6964a7057413d6b30d39ec9ca7f328ed24bf":
         name="Q5 顺序修复内核"
     elif digest=="c2a809d9ca8560f112ad4ebd57bdf49e7bc67f2f0b4055afe4725812c3d68194":
@@ -147,6 +151,8 @@ def wifi_info(body):
         verdict=("尚未结束","扫描完成","测试失败","记录不完整","扫描中止")[state]
         count=str(bss) if bss>=0 else "未知"
         if digest=="9e1340f2fa12dc0d02cc329f4d3e6964a7057413d6b30d39ec9ca7f328ed24bf": app="Q5"
+        if digest=="0a89167a94662062bd340d48a11cfc857308bf3cf27c2dfb1df8969c8a9daff8": app="Q6"
+        if digest=="6faf2f9afd86059f5b9d1398f7767db7aa69f669343e51c4c20c9c62258aea5a": app="Q7"
         info+=f"\n{app} {start}，{verdict}。阶段 {stage}，扫描 {scans} 次，热点 {count}，错误 {err}，Win32 {code}。"
     return info
 

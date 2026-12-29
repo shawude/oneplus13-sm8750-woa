@@ -18,7 +18,11 @@ typedef struct {
 STATIC CONST OP13_ITEM mHome[] = {
   {OpContinue, L"启动 Windows", L"INTERNAL", L"从内置存储启动", L"继续引导 Windows 或 WinPE"},
 #if OP13_RAM_PE == 1
+#if defined (OP13_WIFI_BENCH) && OP13_WIFI_BENCH == 1
+  {OpRam, L"WinPE 测试", L"RAM TEST", L"Wi-Fi AUTO / USB C8", L"从 PE 01 载入，仅当前启动"},
+#else
   {OpRam, L"WinPE 测试", L"RAM TEST", L"Wi-Fi Q5 与 USB C8", L"从 PE 01 载入，仅当前启动"},
+#endif
 #endif
   {OpUsb, L"USB-C 状态", L"TYPE-C", L"查看 USB 与电源状态", L"可接入外设，按电源键返回"},
   {OpMore, L"高级工具", L"TOOLS", L"UEFI 设置与维护工具", L"可选返回主菜单"},
