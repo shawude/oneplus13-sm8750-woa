@@ -29,7 +29,8 @@ class Host8(unittest.TestCase):
 
     def test_bench_versions(self):
         for tag,digest in [("Q6",b"0a89167a94662062bd340d48a11cfc857308bf3cf27c2dfb1df8969c8a9daff8"),
-                           ("Q7",b"6faf2f9afd86059f5b9d1398f7767db7aa69f669343e51c4c20c9c62258aea5a")]:
+                           ("Q7",b"6faf2f9afd86059f5b9d1398f7767db7aa69f669343e51c4c20c9c62258aea5a"),
+                           ("Q8",b"4212330b8d0fe58d5fe4b2facbe2310ced6881ff2237b37603c4b2c0c680e486")]:
             body=h.parse(frame().replace(Q5,digest))
             message=h.wifi_info(body)
             self.assertIn(tag,message)

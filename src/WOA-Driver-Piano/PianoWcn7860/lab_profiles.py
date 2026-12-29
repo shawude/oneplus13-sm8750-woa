@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit")
 
 
 def replace(text, old, new, count=1):
@@ -322,6 +322,67 @@ def paired_board(text):
     return text
 
 
+def drain_wmi(text):
+    """Service real CE2 completions while waiting for the next WMI credit."""
+    marker = "int ath12k_wmi_cmd_send(struct ath12k_wmi_pdev *wmi, struct sk_buff *skb,"
+    helper = r'''/* Single PE worker. If an IRQ has not scheduled the receive work yet,
+ * drain only a completed CE2 entry. Never infer a credit from a TX tail. */
+static int op13_ce2_busy;
+static unsigned op13_ce2_polls;
+static unsigned op13_wmi_samples;
+static struct hal_srng *op13_wmi_status(struct ath12k_base *ab)
+{
+	struct ath12k_ce_pipe *p = &ab->ce.ce_pipe[2];
+	if (ab->id.device != 0x110e || !p->recv_cb || !p->status_ring ||
+	    p->status_ring->hal_ring_id >= ARRAY_SIZE(ab->hal.srng_list))
+		return NULL;
+	struct hal_srng *s = &ab->hal.srng_list[p->status_ring->hal_ring_id];
+	return s->initialized && s->ring_dir == HAL_SRNG_DIR_DST &&
+	       s->u.dst_ring.hp_addr ? s : NULL;
+}
+static void op13_receive_credit(struct ath12k_base *ab)
+{
+	struct hal_srng *s = op13_wmi_status(ab);
+	if (!s || op13_ce2_busy || test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags))
+		return;
+	dma_rmb();
+	u32 head = READ_ONCE(*s->u.dst_ring.hp_addr);
+	if (head == s->u.dst_ring.tp || !s->entry_size || head >= s->ring_size ||
+	    (head % s->entry_size))
+		return;
+	op13_ce2_busy = 1;
+	++op13_ce2_polls;
+	ath12k_ce_per_engine_service(ab, 2);
+	op13_ce2_busy = 0;
+}
+
+'''
+    text = replace(text,marker,helper+marker)
+    text = replace(text,"ret = ath12k_wmi_cmd_send_nowait(wmi, skb, cmd_id);",
+                   """ret = ath12k_wmi_cmd_send_nowait(wmi, skb, cmd_id);
+		if (ret == -EAGAIN && cmd_id == WMI_PDEV_SET_PARAM_CMDID)
+			op13_receive_credit(wmi_ab->ab);""")
+    old = "ret = ath12k_wmi_cmd_send(wmi, skb, WMI_PDEV_SET_PARAM_CMDID);"
+    return replace(text,old,r'''struct hal_srng *reply = op13_wmi_status(ar->ab);
+	unsigned eid = wmi->eid;
+	int trace = reply && eid < ATH12K_HTC_EP_COUNT && op13_wmi_samples < 8;
+	int before = trace ? ar->ab->htc.endpoint[eid].tx_credits : -1;
+	ret = ath12k_wmi_cmd_send(wmi, skb, WMI_PDEV_SET_PARAM_CMDID);
+	if (trace) {
+		++op13_wmi_samples;
+		/* Give the firmware one worker turn. No synthetic grants or
+		 * diagnostic transactions. The skb belongs to HTC on success. */
+		if (!ret && !op13_ce2_busy) {
+			msleep(1);
+			op13_receive_credit(ar->ab);
+		}
+		ath12k_info(ar->ab, "rx_fill wmi=%u rc=%d eid=%u cr0=%d cr1=%d ce2h=%u ce2t=%u need=%u polls=%u\n",
+			    param_id, ret, eid, before, ar->ab->htc.endpoint[eid].tx_credits,
+			    READ_ONCE(*reply->u.dst_ring.hp_addr), reply->u.dst_ring.tp,
+			    ar->ab->ce.ce_pipe[2].rx_buf_needed, op13_ce2_polls);
+	}''')
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -345,7 +406,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+f.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    windowed = profile == "windowed"
+    credit = profile == "credit"
+    windowed = credit or profile == "windowed"
     paired = windowed or profile == "paired"
     ordered = paired or profile == "ordered"
     polling = ordered or profile == "polled"
@@ -355,6 +417,8 @@ def stage(root, out, profile):
         if polling: traced = polled_board(traced)
         return paired_board(traced) if paired else traced
     edit(root / "PianoWcn7860.cpp", board)
+    if credit:
+        edit(src / "wmi.c", drain_wmi)
     if ordered:
         edit(ath / "src" / "nw_mac80211.c", defer_station)
         edit(src / "core.c", ordered_core)
