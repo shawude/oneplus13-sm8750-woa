@@ -40,7 +40,7 @@ C6 进过设备模式，但只收到 Attach，等不到电脑复位。C7 在加�
 
 触控芯片是 Synaptics S3910。早期卡在供电和 SPI 读写上，后来加了 `TPL0 / OP13T001` 这个 ACPI 节点，改用 GPIO 模拟 SPI。[Op13TouchLive](src/Op13TouchLive/) 负责读触点，[Op13TouchAgent](src/Op13SynaTouch/agent/) 把坐标转成桌面输入。v35 还没有这个触控节点，第一次进 PE 记得备好键鼠。
 
-Wi-Fi 扫描仍未通过。Q4R 已把 4096 项接收队列填到正常的 4095 项，分配失败为 0，CE4 却仍停在 20，扫描报 `-11`。Q5 改成等硬件组就绪后再启动无线接口。真机回传显示 CE4 在 161 仍能跟上，169 开始落后，WMI 命令 `0x4003` 超时。详细结果见[测试记录](op13-lab/V51.md)。
+Wi-Fi 还不能扫描热点。日常镜像保留 Q5。Q10 在一加 13 上收到双频模式确认并完成八条 HTT 配置的传输，WMI 参数 35 仍返回 `-11`，扫描次数为 0。后续测试版与日常包分开构建。详细结果见[测试记录](op13-lab/V51.md)。
 
 [CPU 调频](src/Op13CpuFreq/)和 [Adreno A830](src/WOA-Driver-Piano/PianoA830/) 的改动也放上来了。桌面能正常显示，GPU 硬件加速还没验证。
 
