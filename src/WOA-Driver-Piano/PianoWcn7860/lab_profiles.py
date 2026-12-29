@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings")
 
 
 def replace(text, old, new, count=1):
@@ -529,6 +529,89 @@ def transport_status(text):
       lx_log(3, "stuck: sh984=''')
 
 
+def page_wrp(text):
+    """Give only the 110e write-pointer table its own coherent page."""
+    marker = 'static int ath12k_hal_alloc_cont_wrp(struct ath12k_hal *hal)'
+    line = '\tsize = sizeof(u32) * (HAL_SRNG_NUM_PMAC_RINGS + HAL_SRNG_NUM_DMAC_RINGS);'
+    text = replace(text, line, '\tsize = op13_wrp_size(hal);', 2)
+    text = replace(text, marker, r'''static size_t op13_wrp_size(struct ath12k_hal *hal)
+{
+	const struct ath12k_base *ab = container_of(hal, struct ath12k_base, hal);
+	size_t bytes = sizeof(u32) * (HAL_SRNG_NUM_PMAC_RINGS + HAL_SRNG_NUM_DMAC_RINGS);
+
+	if (ab->id.device == 0x110e && bytes < PAGE_SIZE)
+		return PAGE_SIZE;
+	return bytes;
+}
+
+''' + marker)
+    mark = '\tif (!hal->wrp.vaddr)\n\t\treturn -ENOMEM;'
+    return replace(text, mark, mark + r'''
+	if (size == PAGE_SIZE && (hal->wrp.paddr & (PAGE_SIZE - 1))) {
+		dma_free_coherent(hal->dev, size, hal->wrp.vaddr, hal->wrp.paddr);
+		hal->wrp.vaddr = NULL;
+		return -EINVAL;
+	}''')
+
+
+def scan_rings(text):
+    """Publish the HTC receive setup only after the scan vdev exists."""
+    start = 'int ath12k_dp_rx_htt_setup(struct ath12k_base *ab)'
+    text = replace(text, start, 'static int op13_configure_rings(struct ath12k_base *ab)')
+    marker = 'extern int nw_board_option(const char *name, int fallback);'
+    helper = r'''/* OP13 scan rings begin. One PE worker, one radio. Never submit a
+ * second copy of a partially programmed ring set on the same bring-up. */
+static struct ath12k_base *op13_ring_owner;
+enum op13_ring_state { OP13_NONE, OP13_WAIT, OP13_BUSY, OP13_READY, OP13_FAILED };
+static enum op13_ring_state op13_rings;
+
+int ath12k_dp_rx_htt_setup(struct ath12k_base *ab)
+{
+	if (ab->id.device != 0x110e)
+		return op13_configure_rings(ab);
+	if (op13_rings == OP13_BUSY)
+		return -EBUSY;
+	op13_ring_owner = ab;
+	op13_rings = OP13_WAIT;
+	ath12k_info(ab, "rx_fill rings=queued\n");
+	return 0;
+}
+
+int op13_prime_scan(struct ath12k_base *ab)
+{
+	if (ab->id.device != 0x110e)
+		return 0;
+	if (op13_ring_owner != ab || op13_rings == OP13_NONE)
+		return -EINVAL;
+	if (op13_rings == OP13_READY)
+		return 0;
+	if (op13_rings != OP13_WAIT)
+		return -EBUSY;
+
+	op13_rings = OP13_BUSY;
+	int ret = op13_scan_refill(ab);
+	if (!ret)
+		ret = op13_configure_rings(ab);
+	op13_rings = ret ? OP13_FAILED : OP13_READY;
+	ath12k_info(ab, "rx_fill rings=scan rc=%d cr=%d\n", ret,
+		    ab->htc.endpoint[ATH12K_HTC_EP_2].tx_credits);
+	return ret;
+}
+/* OP13 scan rings end. */
+
+'''
+    return replace(text, marker, helper + marker)
+
+
+def call_scan_rings(text):
+    text = replace(scan_refill(text), 'op13_scan_refill(', 'op13_prime_scan(', 2)
+    marker = '\tret = ath12k_wmi_send_scan_start_cmd(ar, arg);'
+    return replace(text, marker, marker + r'''
+	if (ar->ab->id.device == 0x110e)
+		ath12k_info(ar->ab, "rx_fill scan_submit rc=%d cr=%d\n", ret,
+			    ar->ab->htc.endpoint[ATH12K_HTC_EP_2].tx_credits);''')
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -552,7 +635,9 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+f.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    modeack = profile == "modeack"
+    scanrings = profile == "scanrings"
+    wrppage = scanrings or profile == "wrppage"
+    modeack = wrppage or profile == "modeack"
     delayed = modeack or profile == "scanfill"
     credit = delayed or profile == "credit"
     windowed = credit or profile == "windowed"
@@ -565,8 +650,10 @@ def stage(root, out, profile):
         if polling: traced = polled_board(traced)
         return paired_board(traced) if paired else traced
     edit(root / "PianoWcn7860.cpp", board)
+    if wrppage:
+        edit(src / "hal.c", page_wrp)
     if delayed:
-        edit(src / "mac.c", scan_refill)
+        edit(src / "mac.c", call_scan_rings if scanrings else scan_refill)
     if credit:
         edit(src / "wmi.c", lambda s: mode_response(drain_wmi(s)) if modeack else drain_wmi(s))
     if ordered:
@@ -588,7 +675,8 @@ def stage(root, out, profile):
         traced = trace_rx(align_rx(s, False) if aligned else s, quiet)
         if polling: traced = polled_rx(traced)
         if paired: traced = paired_rx(traced, windowed)
-        return late_seed(traced) if delayed else traced
+        if delayed: traced = late_seed(traced)
+        return scan_rings(traced) if scanrings else traced
     edit(src / "dp_rx.c", rx)
     if aligned:
         edit(src / "dp_mon.c", lambda s: align_rx(s, True))
