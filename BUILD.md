@@ -136,6 +136,18 @@ $radio = '.\WOA-Driver-Piano\PianoWcn7860'
 
 无线驱动选 `--profile station --tag q33-station`，应用选 `Q33`。PE 构建选 `--from-01 --wifi-bench --usb-c11 --name pe-bench-q33`。WIM 内的 `X:\Op13Net` 有单独校验过的 INF、SYS 和 CAT。Q33 不启动有线报告的自动上传。Q32 不包含这套网卡，不能给正在运行的 Q32 替换一个程序来测试连接。
 
+### Q34 重新扫描与触控恢复
+
+Q34 继承 Q33 的连接设置和 250% 缩放，增加单独构建的触控程序与驱动。保留 Q33 和 PE 01 作为对照。使用已还原的工作目录执行。
+
+```powershell
+& $py .\op13-lab\pe_touch.py --tag q34 --test-cert $cert
+& $py .\op13-lab\test_touch_recovery.py
+& $py "$radio\check_rescan.py"
+```
+
+在 [pe_touch.py](op13-lab/pe_touch.py) 中核对基线与两份新文件的 SHA-256。签名应与测试 PE 已信任的触控测试证书匹配。构建只更新独立 WIM 副本的 `\Op13Touch` 目录，不在电脑装载触控驱动。无线驱动、应用和镜像的参数依次为 `rescan`、`q34-rescan`、`Q34` 和 `pe-bench-q34`。使用与 Q33 相同的 USB 和网卡构建选项。
+
 ### 固件直连对照
 
 Q21c 与 Q21 使用同一份 PE 01 元数据和差分，仅固件选项不同。手机上的驱动名称仍显示 Q21。普通镜像与扩展坞版默认保持原有主机行为。源文件见 [dodge.dsc](src/Mu-Silicium/Platforms/OnePlus/dodgePkg/dodge.dsc) 和 [PlatformBootManager.c](src/Mu-Silicium/Silicon/Qualcomm/QcomPkg/Library/PlatformBootManagerLib/PlatformBootManager.c)。
