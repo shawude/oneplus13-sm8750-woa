@@ -94,7 +94,7 @@ $env:OP13_WIFI_BENCH = 'Q14'
 
 C11 的过滤驱动使用 Git 在临时副本中应用 [session-watch.patch](op13-lab/usb-c/session-watch.patch)，额外依赖 [SessionWatch.h](op13-lab/usb-c/SessionWatch.h)。请保留源目录中的 C8 基线文件。`build_link.py --tag C11` 会在生成签名包和复查输入清单时使用相同的临时副本流程，旧包的输入保持不变。
 
-示例复现 Q14 和 C9。请对照[联测清单](op13-lab/wifi_catalog.py)选定一行，在应用、PE 和差分三个阶段使用同一版本。要复测 2.4 GHz 扫描，配置名取 `primary`，驱动目录用 `q28-primary`，PE 目录用 `pe-bench-q28`，环境变量用 `Q28`。Q20 的 USB 选项是 `--usb-c10`，Q21 及后续联测用 `--usb-c11`。选择 USB 程序与启用下一节的固件直连选项是两个独立步骤。
+示例复现 Q14 和 C9。请对照[联测清单](op13-lab/wifi_catalog.py)选定一行，在应用、PE 和差分三个阶段使用同一版本。要复测 2.4 GHz 扫描，配置名取 `primary`，驱动目录用 `q28-primary`，PE 目录用 `pe-bench-q28`，环境变量用 `Q28`。Q20 的 USB 选项是 `--usb-c10`，Q21 及后续联测用 `--usb-c11`。复测带热点列表的 Q32 时，使用 `nearby`、`q32-nearby`、`pe-bench-q32` 和 `Q32`，并按下节准备缩放版 C11。选择 USB 程序与启用下一节的固件直连选项是两个独立步骤。
 
 确认上一步成功后再生成差分。`make_ram_delta.py` 的默认目标是 `pe-ram-05`。做其他版本时，显式传入本轮的源镜像和输出目录，避免引用上一次的文件。
 
