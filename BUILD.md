@@ -51,7 +51,7 @@ $py = '.\venv\Scripts\python.exe'
 
 ## 3. 独立 UEFI
 
-独立版的默认开关为 `OP13_RAM_PE=0`、`OP13_DRP_TEST=0`。实际构建以 [dodge 平台配置](src/Mu-Silicium/Platforms/OnePlus/dodgePkg/) 和对应上游构建入口为准。项目使用 RELEASE、AARCH64、`FD_BASE=0xa7100000`、`FD_SIZE=0x300000`、`FD_BLOCKS=0x300`。
+独立版默认关闭 `OP13_RAM_PE`、`OP13_DRP_TEST`、`OP13_WIFI_BENCH` 和 `OP13_DIRECT_CABLE`。实际构建以 [dodge 平台配置](src/Mu-Silicium/Platforms/OnePlus/dodgePkg/) 和对应上游构建入口为准。项目使用 RELEASE、AARCH64、`FD_BASE=0xa7100000`、`FD_SIZE=0x300000`、`FD_BLOCKS=0x300`。
 
 编译后检查固件体积、DTB、ACPI 校验和、目标应用与镜像头。先核对已公开的 [v51 校验文件](images/Mu-dodge-WOA-v51-uefi.sha256)。自行重编译的镜像须独立记录哈希，不能直接沿用发行文件的数值。
 
@@ -79,7 +79,7 @@ $cert = $env:OP13_SIGN_SHA1
 3. `build.py` 的 x64 自测使用 `lan-debug/reports/` 下的本地回放样本。ARM64 程序还依赖本机固件。缺少这些文件时，应先补齐本地输入。不要用空样本替代，也不要绕过文件校验。
 4. 复核应用内嵌驱动、资源、ARM64 导入与程序哈希。在 `wifi_catalog.py` 填写复核后的应用哈希，电脑端按同一清单识别驱动。C8 包沿用 `transfer.py` 的配置。C9 用 `--usb-retry`，C10 用 `--usb-c10`，C11 用 `--usb-c11`。三个选项互斥且只在 `--wifi-bench` 下有效。在 `build_pe.py` 核对所选 USB 程序的哈希，未指定时仍打包 C8。
 
-Q16 `pjzstock` 对照 Q15 测试原机文件，Q17 至 Q21 继续使用这一组文件。`op13-lab/out/pjz110-local/peach/` 需要本机的 `bdwlan.elf` 和 `regdb.bin`，其余五个沿用 `lan-debug/peach/` 下与原机一致的文件。[输入清单](op13-lab/peach_inputs.py) 对七个文件逐一校验。文件缺失或摘要不同会停止构建，不会退回旧文件。不要跨机型套用板级配置。默认 Q5 和原有测试包沿用各自的输入。
+Q16 `pjzstock` 对照 Q15 测试原机文件，Q17 至 Q22 继续使用这一组文件。`op13-lab/out/pjz110-local/peach/` 需要本机的 `bdwlan.elf` 和 `regdb.bin`，其余五个沿用 `lan-debug/peach/` 下与原机一致的文件。[输入清单](op13-lab/peach_inputs.py) 对七个文件逐一校验。文件缺失或摘要不同会停止构建，不会退回旧文件。不要跨机型套用板级配置。默认 Q5 和原有测试包沿用各自的输入。
 
 [USB 构建脚本](op13-lab/usb-c/build_link.py) 会检查微软原版文件、过滤驱动、INF、CAT 和输入清单。`extract_usb.py` 可用本地完整 ARM64 ISO 与原始 PE 比对相关文件，`--copy-missing` 只补缺失项。不要混用不同版本的系统驱动。
 
@@ -94,7 +94,7 @@ $env:OP13_WIFI_BENCH = 'Q14'
 
 C11 的过滤驱动使用 Git 在临时副本中应用 [session-watch.patch](op13-lab/usb-c/session-watch.patch)，额外依赖 [SessionWatch.h](op13-lab/usb-c/SessionWatch.h)。请保留源目录中的 C8 基线文件。`build_link.py --tag C11` 会在生成签名包和复查输入清单时使用相同的临时副本流程，旧包的输入保持不变。
 
-示例复现 Q14 和 C9。测试 C10 时换用 `--usb-c10`。Q20 对应 `supply`、`q20-supply` 和 `pe-bench-q20`。Q21 对应 `reverse`、`q21-reverse` 和 `pe-bench-q21`。请在应用、PE 和差分三个阶段使用同一版本。
+示例复现 Q14 和 C9。测试 C10 时换用 `--usb-c10`。Q20 对应 `supply`、`q20-supply` 和 `pe-bench-q20`。Q21 对应 `reverse`、`q21-reverse` 和 `pe-bench-q21`。Q22 对应 `destfirst`、`q22-destfirst` 和 `pe-bench-q22`。请在应用、PE 和差分三个阶段使用同一版本。
 
 确认上一步成功后再生成差分。`make_ram_delta.py` 的默认目标是 `pe-ram-05`。做其他版本时，显式传入本轮的源镜像和输出目录，避免引用上一次的文件。
 
@@ -104,6 +104,14 @@ Remove-Item Env:OP13_WIFI_BENCH
 ```
 
 只把新生成的 `Pe02.delta` 和 `Pe01Meta.h` 放进隔离构建目录的 `Platforms/OnePlus/dodgePkg/Application/PeRam/`。构建 RAM 版启用 `BLD_*_OP13_RAM_PE=1`，专用联测版另启用 `BLD_*_OP13_WIFI_BENCH=1`。逐字节比对重建的 1 GiB 镜像，检查主、备 GPT 和内存盘启动项。原 PE 01 与目标镜像均须通过完整校验。
+
+### 单线直连的固件选项
+
+仅在专用联测中设置 `BLD_*_OP13_DIRECT_CABLE=1`。该选项同时要求 `OP13_RAM_PE=1`、`OP13_WIFI_BENCH=1`、`OP13_DRP_TEST=0`。它跳过引导管理器在 BDS 和 ExitBootServices 时两次强制设置 DWC3 主机模式的操作。WinPE 仍由本机程序核对触控和外设占用后切换驱动。测试时保持手机和电脑直连，不接扩展坞。
+
+Q21c 与 Q21 使用同一份 PE 01 元数据和差分，仅固件选项不同。手机上的驱动名称仍显示 Q21。普通镜像与扩展坞版默认保持原有主机行为。源文件见 [dodge.dsc](src/Mu-Silicium/Platforms/OnePlus/dodgePkg/dodge.dsc) 和 [PlatformBootManager.c](src/Mu-Silicium/Silicon/Qualcomm/QcomPkg/Library/PlatformBootManagerLib/PlatformBootManager.c)。
+
+### 扩展坞供电实验
 
 扩展坞供电实验单独启用 `BLD_*_OP13_DRP_TEST=1`，不带 RAM PE。它依赖经本机验证的 PmicGlinkDxe 与 GLinkDxe，手机仍可能缺少远端充电服务。默认版不启用此实验。
 
@@ -121,6 +129,7 @@ Get-FileHash .\images\Mu-dodge-WOA-v51-uefi.img -Algorithm SHA256
 ```powershell
 & $py .\op13-lab\test_dodge_menu.py
 & $py .\op13-lab\test_advanced.py
+& $py .\op13-lab\test_cable_handoff.py
 & $py .\op13-lab\test_wifi_bench.py
 & $py .\op13-lab\test_peach_inputs.py
 & $py .\op13-lab\test_wifi_catalog.py
