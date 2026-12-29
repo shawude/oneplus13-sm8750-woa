@@ -19,8 +19,10 @@ UEFI_IMAGE = ROOT/"images"/"Mu-dodge-WOA-v51-uefi.img"
 UEFI_HASH = "136227361dc219e76c361f30cd724340e9718d3d5e91dd92245f72642ba15f79"
 C8_IMAGE = Path(__file__).resolve().parent/"out"/"v50"/"Mu-dodge-WOA-v50-ram.img"
 C8_HASH = "7b52b12ee839f65f33a39d7550d60d0a4f34dc710cf4b2b02ce97c41bc2ea7f6"
-SCAN_IMAGE = Path(__file__).resolve().parent/"out"/"pe-bench-q28"/"Mu-dodge-WOA-auto-q28.img"
-SCAN_HASH = "9b75e42a1f6f5bfc7b1a3b890e177c9c044c0e6f6c1cc62dc017699f1af56381"
+SCAN_IMAGE = Path(__file__).resolve().parent/"out"/"pe-bench-q32"/"Mu-dodge-WOA-auto-q32.img"
+SCAN_HASH = "d8eb23f6ba8c3fadb6d33bc2a1de447d87785428236fff8b0a96e5d21887bdf1"
+BASELINE_IMAGE = Path(__file__).resolve().parent/"out"/"pe-bench-q28"/"Mu-dodge-WOA-auto-q28.img"
+BASELINE_HASH = "9b75e42a1f6f5bfc7b1a3b890e177c9c044c0e6f6c1cc62dc017699f1af56381"
 VARS = {"product":"sun","current-slot":"a","is-userspace":"no",
         "partition-size:hybridswap":"0x40000000","battery-soc-ok":"yes"}
 
@@ -43,7 +45,7 @@ def variable_ok(key,want,result):
 
 def ensure_image(image):
     expected={IMAGE:EXPECTED,RAM_IMAGE:RAM_HASH,UEFI_IMAGE:UEFI_HASH,C8_IMAGE:C8_HASH,
-              SCAN_IMAGE:SCAN_HASH}.get(image)
+              SCAN_IMAGE:SCAN_HASH,BASELINE_IMAGE:BASELINE_HASH}.get(image)
     if (expected is None or image.is_symlink() or image.resolve()!=image or
             hashlib.sha256(image.read_bytes()).hexdigest()!=expected):
         raise RuntimeError("临时镜像校验不匹配，已停止。")
@@ -55,9 +57,10 @@ def check_fb(call):
             raise RuntimeError(f"Fastboot {key} 与预期不符：{raw[:150]}")
     print("Fastboot: sun / A 槽 / 引导加载器 / PE 分区大小及电量检查通过。",flush=True)
 
-def start(arm=False, android=False, seconds=180, call=run, verify=ensure_image, sleep=time.sleep, ram=False, uefi=False, tested=False, scan=False):
-    if sum((ram,uefi,tested,scan))>1: raise ValueError("Choose only one image")
-    selected=SCAN_IMAGE if scan else C8_IMAGE if tested else RAM_IMAGE if ram else UEFI_IMAGE if uefi else IMAGE
+def start(arm=False, android=False, seconds=180, call=run, verify=ensure_image, sleep=time.sleep, ram=False, uefi=False, tested=False, scan=False, baseline=False):
+    if sum((ram,uefi,tested,scan,baseline))>1: raise ValueError("Choose only one image")
+    selected=(SCAN_IMAGE if scan else BASELINE_IMAGE if baseline else C8_IMAGE if tested else
+              RAM_IMAGE if ram else UEFI_IMAGE if uefi else IMAGE)
     if call is run and not SERIAL:
         raise RuntimeError("Set OP13_SERIAL before connecting a device.")
     verify(selected)
@@ -67,7 +70,7 @@ def start(arm=False, android=False, seconds=180, call=run, verify=ensure_image, 
     while True:
         if has_device(call(FB,"devices"),"fastboot"):
             check_fb(call)
-            if ram or uefi or tested or scan:
+            if ram or uefi or tested or scan or baseline:
                 locked=call(FB,"-s",SERIAL,"getvar","unlocked",strict=False)
                 if not variable_ok("unlocked","yes",locked):
                     raise RuntimeError("Fastboot 未明确报告已解锁，停止临时引导。")
@@ -78,8 +81,8 @@ def start(arm=False, android=False, seconds=180, call=run, verify=ensure_image, 
             reply=call(FB,"-s",SERIAL,"boot",str(selected),timeout=45)
             if not re.search(r"Booting[ \t]+OKAY",reply,re.I):
                 raise RuntimeError("未确认引导成功，停止，不自动重试。"+reply[-220:])
-            if scan:
-                return "Q28 Booting OKAY。保持数据线直连，音量上可取消自动进入 PE。"
+            if scan or baseline:
+                return ("Q32" if scan else "Q28")+" Booting OKAY。保持数据线直连，音量上可取消自动进入 PE。"
             if tested:
                 return "v50 RAM Booting OKAY。选 02 WinPE 测试。仅传报告用 USB-C8，无需扩展坞。"
             if uefi:
@@ -95,7 +98,7 @@ def start(arm=False, android=False, seconds=180, call=run, verify=ensure_image, 
                     raise RuntimeError("安卓机型或当前槽不符，已停止。")
                 if not arm or not android:
                     return "已识别 PJZ110 / 安卓 A 槽。本次未重启。"
-                if scan:
+                if scan or baseline:
                     raw=call(ADB,"-s",SERIAL,"shell","dumpsys","battery")
                     def reading(key):
                         values=re.findall(r"(?m)^[ \t]*"+key+r":[ \t]*(\d+)[ \t]*\r?$",raw)

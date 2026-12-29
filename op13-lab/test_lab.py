@@ -38,7 +38,7 @@ class Fake:
         if args[2]=="getvar":
             want=self.slot if args[3]=="current-slot" else getattr(self,"unlocked","yes") if args[3]=="unlocked" else boot.VARS[args[3]]
             return f"{args[3]}: {want}\nFinished. Total time: 0.002s"
-        if args[2:] in (("boot",str(boot.IMAGE)),("boot",str(boot.RAM_IMAGE)),("boot",str(boot.UEFI_IMAGE)),("boot",str(boot.C8_IMAGE)),("boot",str(boot.SCAN_IMAGE))):
+        if args[2:] in (("boot",str(boot.IMAGE)),("boot",str(boot.RAM_IMAGE)),("boot",str(boot.UEFI_IMAGE)),("boot",str(boot.C8_IMAGE)),("boot",str(boot.SCAN_IMAGE)),("boot",str(boot.BASELINE_IMAGE))):
             return "Booting            OKAY [  0.372s]\nFinished."
         raise AssertionError("Unexpected command")
     def writes(self):
@@ -91,7 +91,7 @@ class BootTests(unittest.TestCase):
         for mode in ("fastboot","android"):
             f=Fake(mode)
             verified=[]
-            self.assertIn("Q28 Booting OKAY",self.run_kit(f,scan=True,verify=verified.append))
+            self.assertIn("Q32 Booting OKAY",self.run_kit(f,scan=True,verify=verified.append))
             self.assertEqual(verified,[boot.SCAN_IMAGE,boot.SCAN_IMAGE])
             self.assertEqual(f.writes(),["boot"] if mode=="fastboot" else ["reboot","boot"])
             self.assertEqual(f.calls[-1][-1],str(boot.SCAN_IMAGE))
@@ -107,13 +107,23 @@ class BootTests(unittest.TestCase):
             self.assertRaises(RuntimeError,self.run_kit,f,scan=True,verify=lambda _:None)
             self.assertEqual(f.writes(),[])
 
+    def test_scan_baseline(self):
+        fake=Fake("fastboot")
+        verified=[]
+        self.assertIn("Q28 Booting OKAY",self.run_kit(fake,baseline=True,verify=verified.append))
+        self.assertEqual(verified,[boot.BASELINE_IMAGE,boot.BASELINE_IMAGE])
+        self.assertEqual(fake.writes(),["boot"])
+        self.assertRaises(ValueError,self.run_kit,Fake(),scan=True,baseline=True)
+        self.assertRaises(ValueError,self.run_kit,Fake(),ram=True,baseline=True)
+        self.assertNotEqual(boot.SCAN_HASH,boot.BASELINE_HASH)
+
     def test_scan_entry(self):
         import sys
         from unittest.mock import Mock
         host=Mock()
         with tempfile.TemporaryDirectory() as d,patch.dict(sys.modules,{"host_link":host}), \
              patch.object(sys,"argv",["debug_pc.py","--scan-usb","--seconds","360"]), \
-             patch.object(boot,"SCAN_IMAGE",Path(d)/"q28.img"),patch.object(boot,"start") as start, \
+             patch.object(boot,"SCAN_IMAGE",Path(d)/"q32.img"),patch.object(boot,"start") as start, \
              contextlib.redirect_stdout(io.StringIO()):
             with patch("builtins.input",side_effect=AssertionError):
                 debug_pc.main()
@@ -126,7 +136,7 @@ class BootTests(unittest.TestCase):
                 start.return_value="not started"
                 debug_pc.main()
                 host.listen.assert_not_called()
-                start.return_value="Q28 Booting OKAY"
+                start.return_value="Q32 Booting OKAY"
                 debug_pc.main()
             start.assert_called_with(True,True,scan=True)
             host.listen.assert_called_once_with(360,2)
