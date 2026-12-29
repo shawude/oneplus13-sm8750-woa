@@ -25,11 +25,21 @@ def summary(body):
     late_ack = 0
     scan_logged = False
     status_error = False
+    vdev_failed = aborted = False
+    last_stat = None
     for line in lines:
         if line.startswith("State:") and "Err: -" in line:
             status_error=True
-        if line.startswith(("[wifi] scan_done", "wifi: scan request failed", "[wifi] stat stage=5", "[wifi] stat stage=6")):
+        if line.startswith("[wifi] stat stage="):
+            last_stat=line
+        if line.startswith(("wifi: scan request failed","[wifi] stat stage=6 ")) or (
+                line.startswith("wifi: scan ") and " finished" in line):
             scan_logged=True
+        if line.startswith(("failed to create WMI vdev","failed to submit WMI_VDEV_CREATE_CMDID",
+                            "wmi command 20481 timeout")):
+            vdev_failed=True
+        if line.startswith("wifi: scan ") and " finished" in line:
+            aborted="(aborted)" in line
         sample = SAMPLE.search(line)
         if sample:
             ring,sel,ce,hp,tp,initial,early,cr = map(int, sample.groups())
@@ -49,13 +59,19 @@ def summary(body):
                 last_ok = tag
             if (rc or hp != tp) and not first_bad:
                 first_bad = f"{tag} (rc={rc} credit={credits} hp={hp} tp={tp})"
-        if line.startswith(("RESULT:", "DRIVER:", "DETAIL:", "State:", "Channels:", "Visible BSS count:",
+        if line.startswith(("RESULT:", "DRIVER:", "BUNDLE:", "SYS_FILE:", "QUEUES:", "DETAIL:", "State:", "Channels:", "Visible BSS count:",
                             "htt_sample ", "htt_sel ", "rx_fill ", "[wifi] lab ", "[wifi] stage4_scan",
                             "[wifi] scan_done", "wifi: scan request failed", "stuck: wmi credits",
                             "probeA(", "probeB(", "probeC(", "htt_probe ", "htt_cfg ",
-                            "stuck: ce3 src", "stuck: ce4 src", "failed to submit WMI",
+                            "stuck: ce3 src", "stuck: ce4 src", "failed to submit WMI", "failed to create WMI vdev",
                             "[wifi] diag", "[wifi] nw_wifi_start", "wmi command ")):
             yield "".join(c for c in line if 32<=ord(c)<127)[:240]
+    if last_stat:
+        yield "".join(c for c in last_stat if 32<=ord(c)<127)[:240]
+    if vdev_failed:
+        yield "WMI vdev creation failed. The scan callback alone does not establish a completed scan."
+    if aborted:
+        yield "Firmware aborted the scan. A zero count cannot be interpreted as no networks."
     if last_ok:
         yield "Last matched CE3 sample: " + last_ok
     if first_bad:

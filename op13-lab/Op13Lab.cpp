@@ -3,6 +3,11 @@
 #include <windows.h>
 #include <winhttp.h>
 #include <bcrypt.h>
+#include "FileIdentity.h"
+#include "WifiSnapshot.h"
+#ifndef OP13_TEST
+#include "TestStick.h"
+#endif
 #include "../WOA-Driver-Piano/PianoWcn7860/PianoWcnIoctl.h"
 
 extern "C" void *memset(void *d, int c, size_t n) {
@@ -27,8 +32,16 @@ static bool active, complete;
 static char logBuffer[262145], snapshot[270000];
 static DWORD length;
 static int firstBlock, probes;
+struct QueueEvidence {
+    int firstRing, firstHead, firstTail, firstCredit;
+    int ce3Head, ce3Tail, ce4Head, ce4Tail, credits;
+    int filled, entries;
+};
+static constexpr QueueEvidence noQueues={0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
+static QueueEvidence queues=noQueues;
 static bool hadError, haveStatus, haveCount, saved, readOnly;
-static bool samples, scanLogged, startFailed;
+static bool samples, scanLogged, startFailed, aborted, vdevFailed, staged, launched;
+static char diskHash[65];
 static PianoWcnStatus st;
 static PianoWcnBssCount count;
 
@@ -58,6 +71,9 @@ static bool chooseFolder(const WCHAR *parent) {
     if (lstrlenW(parent) > MAX_PATH - 80) return false;
     wsprintfW(folder,L"%sOP13-Reports",parent);
     if (!CreateDirectoryW(folder, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
+    DWORD attrs = GetFileAttributesW(folder);
+    if (attrs==INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY) ||
+        (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
     SYSTEMTIME now;
     GetLocalTime(&now);
     wsprintfW(report, L"%s\\%04u%02u%02u-%02u%02u%02u-%03u-%08x.txt", folder,
@@ -65,7 +81,7 @@ static bool chooseFolder(const WCHAR *parent) {
               GetTickCount());
     wsprintfW(scratch,L"%s.tmp",report);
     if (exists(report) || exists(scratch)) return false;
-    length = wsprintfA(snapshot,"=== OP13 Wi-Fi | opening diagnostic ===\r\nDRIVER: " DRIVER_HASH "\r\n");
+    length = wsprintfA(snapshot,"=== OP13 Wi-Fi / " LAB_NAME " ===\r\nBUNDLE: " DRIVER_HASH "\r\nDRIVER: pending\r\n");
     return persist();
 }
 static bool pickOutput() {
@@ -74,18 +90,17 @@ static bool pickOutput() {
     if (!n || n >= MAX_PATH) return false;
     while (n && path[n-1] != L'\\') --n;
     path[n] = 0;
-    // A PE-integrated copy may use a marked USB folder for persistent results.
-    if (path[0] == 'X' || path[0] == 'x') {
-        WCHAR usb[] = L"D:\\OP13\\";
-        for (WCHAR letter = L'D'; letter <= L'Z'; ++letter) {
-            if (letter == L'X') continue;
-            usb[0] = letter;
-            WCHAR mark[64];
-            wsprintfW(mark,L"%sOP13-WiFi.exe",usb);
-            if (exists(mark) && chooseFolder(usb)) return true;
-        }
-    }
+#ifdef OP13_TEST
     return chooseFolder(path);
+#else
+    // X: is safe without a USB disk. Never write a report to an arbitrary UFS volume.
+    WCHAR usb[] = L"D:\\OP13\\";
+    if (WCHAR id=uniqueStick()) {
+        usb[0]=id;
+        if (chooseFolder(usb)) return true;
+    }
+    return chooseFolder(L"X:\\");
+#endif
 }
 static const BYTE *resourceData(const Entry &e) {
     HRSRC r = FindResourceW(instance, MAKEINTRESOURCEW(e.id), RT_RCDATA);
@@ -110,6 +125,8 @@ static DWORD stageFiles() {
         if (!writeBytes(temp,p,e.size)) return ERROR_WRITE_FAULT;
         if (!MoveFileExW(temp,e.path,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) return GetLastError();
     }
+    if (!fileDigest(wifiSysPath,diskHash) || lstrcmpA(diskHash,DRIVER_HASH)) return ERROR_CRC;
+    staged=true;
     return ERROR_SUCCESS;
 }
 static const char *find(const char *s, const char *pattern) {
@@ -135,7 +152,8 @@ static bool number(const char *s, const char *field, int &out) {
 }
 static void analyze() {
     firstBlock=0; probes=0; hadError=false;
-    samples=false; scanLogged=false; startFailed=false;
+    queues=noQueues;
+    samples=false; scanLogged=false; startFailed=false; aborted=false; vdevFailed=false;
     static const char *tags[]={"1_refill160","2a_macbuf161","2b_macbuf169","3_errdst186",
                                "4a_mon185","4b_mon193","5_rxdma_sel"};
     char *s=logBuffer;
@@ -153,7 +171,24 @@ static void analyze() {
                 }
             }
         }
-        if (find(s,"htt_sample ")) {
+        if (find(s,"stuck: ce3 src ")==s || find(s,"stuck: ce4 src ")==s) {
+            int h,t;
+            if (number(s," hp ",h) && number(s," tp ",t) && h>=0 && t>=0) {
+                if (find(s,"stuck: ce3 src ")==s) {queues.ce3Head=h; queues.ce3Tail=t;}
+                else {queues.ce4Head=h; queues.ce4Tail=t;}
+            }
+        }
+        if (find(s,"stuck: wmi credits ")==s) {
+            int value;
+            if (number(s,"credits ",value)) queues.credits=value;
+        }
+        if (find(s,"rx_fill ring=160 ")==s) {
+            int filled,entries;
+            if (number(s,"entries=",entries) && number(s,"filled=",filled)) {
+                queues.filled=filled; queues.entries=entries;
+            }
+        }
+        if (find(s,"htt_sample ")==s) {
             int hp,tp,ring,sel;
             if (number(s,"ring=",ring) && number(s,"sel=",sel) &&
                 number(s,"hp=",hp) && number(s,"tp=",tp)) {
@@ -161,14 +196,26 @@ static void analyze() {
                     ring==160?1:ring==161?2:ring==169?3:ring==186?4:ring==185?5:ring==193?6:0;
                 if (step) {
                     samples=true; ++probes;
-                    if (!firstBlock && hp!=tp) firstBlock=step;
+                    if (!firstBlock && hp!=tp) {
+                        firstBlock=step; queues.firstRing=ring; queues.firstHead=hp;queues.firstTail=tp;
+                        int cr;
+                        if (number(s," cr=",cr)) queues.firstCredit=cr;
+                    }
                 }
             }
         }
         int rc;
         if (find(s,"[wifi] nw_wifi_start ") && number(s,"rc=",rc) && rc) startFailed=true;
-        if (find(s,"[wifi] scan_done ") || find(s,"[wifi] stat stage=6") ||
-            find(s,"[wifi] stat stage=5 scans=0 bss=0 err=-")) scanLogged=true;
+        // scan_done also runs when add_interface / hw_scan failed. Aborts
+        // also increment scans in nw_sta.c. Do not report either as a good scan.
+        if (find(s,"wifi: scan ") && find(s," finished")) {
+            aborted=!!find(s," (aborted)");
+            scanLogged=true;
+        }
+        if (find(s,"[wifi] stat stage=6 ") || find(s,"[wifi] stat stage=5 scans=0 bss=0 err=-") ||
+            find(s,"wifi: scan request failed:")) scanLogged=true;
+        if (find(s,"failed to submit WMI_VDEV_CREATE_CMDID") ||
+            find(s,"failed to create WMI vdev") || find(s,"wmi command 20481 timeout")) vdevFailed=true;
         if (find(s,"failed to submit WMI") || find(s,"scan request failed") ||
             find(s,"failed to create WMI vdev") || find(s,"wmi command 20481 timeout")) hadError=true;
         *end=old;
@@ -188,6 +235,7 @@ static void readLog(const WCHAR *path) {
 static void queryStatus() {
     HANDLE d=CreateFileW(deviceName, GENERIC_READ|GENERIC_WRITE, FILE_SHARE_READ|FILE_SHARE_WRITE,
                           nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    haveStatus=haveCount=false;
     if (d==INVALID_HANDLE_VALUE) return;
     DWORD n=0;
     if (DeviceIoControl(d,PIANO_WCN_IOCTL(PIANO_WCN_METHOD_STATUS),nullptr,0,&st,sizeof(st),&n,nullptr)
@@ -198,11 +246,18 @@ static void queryStatus() {
 }
 static void save(const char *step, DWORD seconds, DWORD err) {
     length=wsprintfA(snapshot,
-        "=== OP13 Wi-Fi / Lab 2 ===\r\nDRIVER: %s %s\r\n"
+        "=== OP13 Wi-Fi / " LAB_NAME " ===\r\nBUNDLE: " DRIVER_HASH "\r\n"
+        "DRIVER: %s\r\nSYS_FILE: %s\r\n"
         "RESULT: %s elapsed=%u win32=%u probes=%d first_mismatch=%d\r\n",
-        readOnly?"existing; package not loaded":"bundle",readOnly?"":DRIVER_HASH,step,seconds,err,probes,firstBlock);
-    length+=wsprintfA(snapshot+length,"DETAIL: source=%s scan_log=%d start_failed=%d\r\n",
-                       samples?"HTT-CE":probes?"WMI":"none",(int)scanLogged,(int)startFailed);
+        readOnly?"existing; package not loaded":launched?"bundle started":staged?"bundle staged":"not started",
+        diskHash[0]?diskHash:"unknown",step,seconds,err,probes,firstBlock);
+    length+=wsprintfA(snapshot+length,"DETAIL: source=%s scan_log=%d start_failed=%d vdev_error=%d aborted=%d\r\n",
+                       samples?"HTT-CE":probes?"WMI":"none",(int)scanLogged,(int)startFailed,(int)vdevFailed,(int)aborted);
+    if (samples || queues.ce3Head>=0 || queues.ce4Head>=0)
+        length+=wsprintfA(snapshot+length,
+            "QUEUES: first=%d sent=%d consumed=%d credit_then=%d ce3=%d/%d ce4=%d/%d credit_end=%d rx=%d/%d\r\n",
+            queues.firstRing,queues.firstHead,queues.firstTail,queues.firstCredit,queues.ce3Head,queues.ce3Tail,
+            queues.ce4Head,queues.ce4Tail,queues.credits,queues.filled,queues.entries);
     if (haveStatus) length+=wsprintfA(snapshot+length,
         "State: %u  Result: %d  Stage: %u  Scans: %u  BSS: %u  Err: %d\r\n"
         "Channels: %u Frames: %u Beacons: %u\r\n",st.state,st.result,st.stage,st.scans,
@@ -222,6 +277,17 @@ static void save(const char *step, DWORD seconds, DWORD err) {
     }
     snapshot[length]=0;
     saved=persist();
+#ifndef OP13_TEST
+    // Publish a small, independent result even when service startup failed
+    // before the driver could create its own text log.
+    DWORD state=!lstrcmpA(step,"collecting")||!lstrcmpA(step,"before_start")?0u:
+        !lstrcmpA(step,"partial_log")?3u:!lstrcmpA(step,"aborted")?4u:
+        !lstrcmpA(step,"bss_seen")||!lstrcmpA(step,"no_bss")?1u:2u;
+    WifiSnapshot data={wifiSnapshotMagic,readOnly?2u:launched?1u:staged?3u:0u,state,err,
+        haveStatus?st.stage:0u,haveStatus?st.scans:0u,haveCount?count.count:-1,haveStatus?st.last_err:0};
+    if(snapshotValid(data)&&writeBytes(L"X:\\OP13-Q4.tmp",&data,sizeof(data)))
+        MoveFileExW(L"X:\\OP13-Q4.tmp",wifiSnapshotPath,MOVEFILE_REPLACE_EXISTING);
+#endif
 }
 
 
@@ -257,12 +323,27 @@ static void show(const WCHAR *a, const WCHAR *b, const WCHAR *c) {
     if (c) SetWindowTextW(result,c);
 }
 static const UINT doneMessage=WM_APP+1;
+static void queueLine(WCHAR *line) {
+    WCHAR head[92],c3[40],c4[40],credit[24];
+    lstrcpyW(c3,L"--");lstrcpyW(c4,L"--");lstrcpyW(credit,L"--");
+    if (queues.ce3Head>=0)wsprintfW(c3,L"%d/%d",queues.ce3Head,queues.ce3Tail);
+    if (queues.ce4Head>=0)wsprintfW(c4,L"%d/%d",queues.ce4Head,queues.ce4Tail);
+    if (queues.credits>=0)wsprintfW(credit,L"%d",queues.credits);
+    if (queues.firstRing)wsprintfW(head,L"HTT %d　%d/%d　cr %d",queues.firstRing,
+        queues.firstHead,queues.firstTail,queues.firstCredit);
+    else wsprintfW(head,L"HTT %d 项",probes);
+    if (queues.entries>0)wsprintfW(head+lstrlenW(head),L"　RX %d/%d",queues.filled,queues.entries);
+    wsprintfW(line,L"%s\r\nCE3 %s　CE4 %s　WMI %s",head,c3,c4,credit);
+}
 static void finish() {
     WCHAR line[480];
-    if (saved) wsprintfW(line,L"报告已保存到  %s",folder);
+    if (saved && (samples || queues.ce3Head>=0 || queues.ce4Head>=0 || queues.entries>0)) queueLine(line);
+    else if (saved) wsprintfW(line,L"报告已保存到  %s",folder);
     else lstrcpyW(line,L"写入报告失败，请记录上方结果。");
     SetWindowTextW(location,line);
-    SetWindowTextW(badge,L"ONEPLUS 13    /    " LAB_TAG L"    ·    正在回传电脑");
+    if (folder[0]=='X') {
+        SetWindowTextW(badge,readOnly?L"本次只读已有驱动，未加载 " LAB_TAG:L"ONEPLUS 13    /    " LAB_TAG L"    ·    X: 内存盘    ·    可用 USB 直连回传");
+    } else SetWindowTextW(badge,L"ONEPLUS 13    /    " LAB_TAG L"    ·    正在回传电脑");
     PostMessageW(frame,doneMessage,0,0);
     for (int i=0; i<30 && IsWindow(frame); ++i) {
         if (upload()) {
@@ -271,7 +352,7 @@ static void finish() {
         }
         Sleep(3000);
     }
-    if (IsWindow(frame)) SetWindowTextW(badge,L"ONEPLUS 13    /    " LAB_TAG L"    ·    未连上电脑");
+    if (IsWindow(frame) && folder[0]!='X') SetWindowTextW(badge,L"ONEPLUS 13    /    " LAB_TAG L"    ·    未连上电脑");
 }
 // Firmware setup, status IOCTL and the flushed text log do not progress in
 // lockstep. In particular a stage-5 error can arrive before any HTT logs.
@@ -279,7 +360,11 @@ static bool finalEvidence() {
     if (startFailed) return true;
     if (!haveStatus || !haveCount) return false;
     if (st.last_err && st.stage < 4) return hadError || !!find(logBuffer,"wifi: start failed:");
-    return scanLogged && (count.count>0 || st.last_err || st.scans>0);
+    return scanLogged && (st.last_err || (st.stage>=6 && st.scans>0));
+}
+static bool scanSucceeded() {
+    return finalEvidence() && !startFailed && !aborted && !st.last_err && st.scans>0 && st.stage>=6;
+
 }
 static DWORD startOrRead() {
     if (!isPE()) return ERROR_BAD_ENVIRONMENT;
@@ -292,6 +377,7 @@ static DWORD startOrRead() {
         if (!QueryServiceStatus(svc,&status)) error=GetLastError();
         else if (status.dwCurrentState!=SERVICE_RUNNING) error=ERROR_SERVICE_NOT_ACTIVE;
         readOnly=true;
+        fileDigest(wifiSysPath,diskHash);
     } else if (GetLastError()!=ERROR_SERVICE_DOES_NOT_EXIST) error=GetLastError();
     else {
         // Never unload, retry a previous bring-up, or start a second instance.
@@ -308,7 +394,9 @@ static DWORD startOrRead() {
             else {
                 save("before_start",0,0);
                 if (!saved) error=ERROR_WRITE_FAULT;
+                else if (!fileDigest(wifiSysPath,diskHash) || lstrcmpA(diskHash,DRIVER_HASH)) error=ERROR_CRC;
                 else if (!StartServiceW(svc,0,nullptr)) error=GetLastError();
+                else launched=true;
             }
         }
     }
@@ -336,7 +424,8 @@ static DWORD WINAPI worker(void *) {
         finish(); return 0;
     }
     SetWindowTextW(title,readOnly?L"正在读取已有驱动":L"正在测试 Wi-Fi");
-    SetWindowTextW(location,L"报告自动保存。请保持 U 盘和网线连接。");
+    if (readOnly) SetWindowTextW(badge,L"已有驱动在运行，本次只读，没有加载 " LAB_TAG);
+    SetWindowTextW(location,folder[0]=='X'?L"报告暂存在 X:，重启前可用 USB 直连发送摘要。":L"请保持 U 盘连接，报告会自动保存。");
     DWORD t=0, finalAt=0;
     for (; t<=75; ++t) {
         readLog(driverLog);
@@ -353,10 +442,10 @@ static DWORD WINAPI worker(void *) {
         else if (t>=finalAt+2) break;
         if (t<75) Sleep(1000);
     }
-    bool seen=haveCount && count.count>0;
+    bool seen=scanSucceeded() && count.count>0;
     bool partial=!finalEvidence();
     save(startFailed?"worker_error":partial?"partial_log":seen?"bss_seen":
-         hadError||st.last_err?"scan_error":"no_bss",t>75?75:t,0);
+         aborted?"aborted":vdevFailed&&st.last_err?"vdev_error":!scanSucceeded()?"scan_error":"no_bss",t>75?75:t,0);
     wsprintfW(detail,L"阶段 %u　　扫描 %u 次　　热点 %d 个　　错误 %d",st.stage,st.scans,count.count,st.last_err);
     WCHAR note[200];
     const WCHAR *tags[]={L"",L"refill 160",L"MAC 161",L"MAC 169",L"error 186",L"monitor 185",L"monitor 193",
@@ -364,11 +453,13 @@ static DWORD WINAPI worker(void *) {
     if (startFailed) lstrcpyW(note,L"驱动初始化异常，已保留日志。");
     else if (partial) lstrcpyW(note,L"未等到完整记录。保持在 PE，稍后重新读取。");
     else if (seen) lstrcpyW(note,L"已发现热点。本次只检查扫描，没有连接网络。");
+    else if (aborted) lstrcpyW(note,L"固件中止了扫描，不能按无热点处理。");
+    else if (vdevFailed && st.last_err) lstrcpyW(note,L"WMI 创建无线接口失败。请拍下本屏。");
     else if (firstBlock) wsprintfW(note,L"首次进度不一致：第 %d 步 · %s",firstBlock,tags[firstBlock]);
     else if (!haveStatus) lstrcpyW(note,L"驱动状态未就绪。请带回日志。");
     else wsprintfW(note,L"已记录 %d 个 HTT 检查点。",probes);
     show(startFailed?L"初始化失败":partial?L"日志还不完整":seen?L"扫描已发现热点":
-        st.last_err && !st.scans?L"扫描未完成":L"诊断结束 · 暂未发现热点",detail,note);
+        !scanSucceeded()?L"扫描未完成":L"诊断结束 · 暂未发现热点",detail,note);
     finish(); return 0;
 }
 
@@ -432,7 +523,7 @@ static LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     frame=CreateWindowExW(0,cls.lpszClassName,L"一加 13  ·  Wi-Fi 诊断",style,
                            (sw-w)/2,(sh-h)/2,w,h,nullptr,nullptr,instance,nullptr);
     if (!frame) return 2;
-    badge=label(L"ONEPLUS 13    /    " LAB_TAG L"    ·    " DRIVER_ID,22,28,fontSmall);
+    badge=label(L"ONEPLUS 13    /    " LAB_TAG L"    ·    包内 " DRIVER_ID,22,28,fontSmall);
     title=label(L"测试内置 Wi-Fi",61,48,fontTitle);
     info=label(L"插网线可自动回传，也会在本地保存报告。",124,34,fontBody);
     result=label(L"实验驱动可能引发蓝屏，请先保存其他工作。",164,35,fontBody);
@@ -452,6 +543,10 @@ extern "C" __declspec(noreturn) void entry() {
     instance=GetModuleHandleW(nullptr);
 #ifdef OP13_TEST
     if (isPE()) ExitProcess(1);
+    WifiSnapshot sample={wifiSnapshotMagic,1,1,0,6,1,0,0};
+    if(!snapshotValid(sample)) ExitProcess(13);
+    sample.scans=0;
+    if(snapshotValid(sample)) ExitProcess(14);
     for (const Entry &e:payload) if (!resourceData(e)) ExitProcess(2);
     if (!pickOutput()) ExitProcess(3);
     readLog(L"sample.bin");
@@ -471,7 +566,31 @@ extern "C" __declspec(noreturn) void entry() {
                        "htt_sample ring=169 sel=1 ce=4 hp=44 tp=20 initial=20 early=20 cr=2\n"
                        "[wifi] scan_done bss_count=0\n");
     analyze();
-    if (firstBlock!=8 || probes!=2 || !samples || !finalEvidence()) ExitProcess(9);
+    if (firstBlock!=8 || probes!=2 || !samples || finalEvidence() || scanSucceeded()) ExitProcess(9);
+    // First three samples from v47 on this board. The CE3/CE4 end
+    // lines below exercise fixtures, including cached-tp != tp.
+    lstrcpyA(logBuffer,"rx_fill ring=160 entries=512 filled=511\n"
+        "htt_sample ring=160 sel=0 ce=4 hp=16 tp=16 initial=12 early=16 cr=2\n"
+        "htt_sample ring=161 sel=0 ce=4 hp=20 tp=20 initial=16 early=20 cr=2\n"
+        "htt_sample ring=169 sel=0 ce=4 hp=24 tp=20 initial=20 early=20 cr=2\n"
+        "htt_sample ring=186 sel=0 ce=4 hp=28 tp=20 initial=20 early=20 cr=2\n"
+        "stuck: ce3 src sw 15 write 16 hp 64 reap 56 cached-tp 56 tp 60\n"
+        "stuck: ce4 src sw 1 write 11 hp 44 reap 0 cached-tp 24 tp 20\n"
+        "stuck: wmi credits 0, mhi ee 2 state 2\nwmi command 20481 timeout\n");
+    analyze();
+    WCHAR diagnostic[480];queueLine(diagnostic);
+    if (firstBlock!=3 || queues.firstRing!=169 || queues.firstCredit!=2 ||
+        queues.ce4Tail!=20 || queues.ce3Tail!=60 || queues.credits!=0 || !vdevFailed ||
+        queues.filled!=511 || queues.entries!=512 || lstrcmpW(diagnostic,
+        L"HTT 169　24/20　cr 2　RX 511/512\r\nCE3 64/60　CE4 44/20　WMI 0")) ExitProcess(15);
+    st.stage=6; st.last_err=0; st.scans=1; count.count=1;
+    lstrcpyA(logBuffer,"wifi: scan 1 finished (aborted), 1 networks\n[wifi] scan_done bss_count=1\n");
+    analyze(); if (!finalEvidence() || scanSucceeded() || queues.firstRing || queues.credits!=-1) ExitProcess(10);
+    lstrcpyA(logBuffer,"wifi: scan 1 finished, 1 networks\n[wifi] scan_done bss_count=1\n");
+    analyze(); if (!scanSucceeded()) ExitProcess(11);
+    readOnly=true; save("readonly",3,0);
+    if (!find(snapshot,"DRIVER: existing; package not loaded") ||
+        !find(snapshot,"SYS_FILE: unknown") || !find(snapshot,"BUNDLE: " DRIVER_HASH)) ExitProcess(12);
     ExitProcess(0);
 #else
     if (!isPE()) {

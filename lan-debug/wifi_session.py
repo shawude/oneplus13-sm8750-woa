@@ -13,13 +13,16 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parent
 HOST = "169.254.189.90"
 PORT = 8899
-ALLOWED = {"/run.cmd", "/OP13-WiFi.exe"}
+# Serve only the matching version. Keep the old shortcut URL so an
+# existing LanRun PE still works, but never fall back to an older binary.
+ROUTES = {"/run.cmd":"run-Q5.cmd", "/run-Q5.cmd":"run-Q5.cmd", "/Q5.exe":"Q5.exe"}
+ALLOWED = set(ROUTES)
 MAX_REPORT = 2 * 1024 * 1024
 
 
 def report_summary(body):
     lines = body.replace(b"\0", b"").decode("utf-8", "replace").splitlines()
-    keep = re.compile(r"^===|^State:|^Visible BSS|htt_probe|probe[ABC]\(|^FAILED|^ERROR|^DRIVER:|^FILE:|^RESULT:|^AIDA:|^OP13:|^fw_diag|^htt_(cfg|sel|sample)|^rx_fill")
+    keep = re.compile(r"^===|^State:|^Visible BSS|htt_probe|probe[ABC]\(|^FAILED|^ERROR|^DRIVER:|^BUNDLE:|^SYS_FILE:|^QUEUES:|^DETAIL:|^stuck: (ce[34] src |wmi credits )|^wmi command |^FILE:|^RESULT:|^AIDA:|^OP13:|^fw_diag|^htt_(cfg|sel|sample)|^rx_fill")
     return "\n".join(line[:240] for line in lines if keep.search(line))[:3000]
 
 
@@ -43,8 +46,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if key not in self.server.allowed:
             self.send_error(404)
             return
-        path = (self.server.root / key[1:]).resolve()
-        if not path.is_relative_to(self.server.root) or not path.is_file():
+        path = self.server.root / ROUTES[key]
+        if path.resolve()!=path or path.is_symlink() or not path.is_file():
             self.send_error(404)
             return
         with path.open("rb") as stream:

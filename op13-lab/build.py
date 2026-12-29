@@ -6,6 +6,8 @@ import os
 import re
 import shutil
 import subprocess
+import wifi_release as rel
+import pefile
 
 ROOT = Path(__file__).resolve().parent
 LAN = ROOT.parent / "lan-debug"
@@ -45,7 +47,7 @@ def build(arch, source, tag=""):
     (out / "payload.rc").write_text("\n".join(definitions) + "\n", encoding="ascii")
     (out / "payload.h").write_text(
         '#define DRIVER_HASH "' + driver_hash + '"\n#define DRIVER_ID L"' + driver_hash[:8] +
-        '"\n#define LAB_TAG L"' + (tag or "PE") +
+        '"\n#define LAB_TAG L"' + (tag or "PE") + '"\n#define LAB_NAME "' + (tag or "PE") +
         '"\nstatic const Entry payload[] = {\n' + "\n".join(records) + "\n};\n", encoding="ascii")
     run(LLVM / "llvm-rc.exe", "/FO", "payload.res", "payload.rc", cwd=out)
     triple = "aarch64" if arch == "arm64" else "x86_64"
@@ -58,11 +60,38 @@ def build(arch, source, tag=""):
         "-fno-exceptions", "-fno-threadsafe-statics", "-Wall", "-DUNICODE", "-D_UNICODE",
         "-D_WIN32_WINNT=0x0A00", *opts, "-c", ROOT / "Op13Lab.cpp", "-o", "lab.obj", cwd=out)
     file = "OP13-WiFi.exe" if arch == "arm64" else "host-test.exe"
-    run(LLVM / "lld-link.exe", "/nodefaultlib", "/entry:entry", "/subsystem:windows,6.02",
-        "/machine:" + arch, "/dynamicbase", "/nxcompat", "/opt:ref", "/opt:icf",
-        "/libpath:" + str(SDK / "Lib" / VER / "um" / arch), "lab.obj", "payload.res",
-        "kernel32.lib", "user32.lib", "gdi32.lib", "advapi32.lib", "winhttp.lib",
-        "bcrypt.lib", "/out:" + file, cwd=out)
+    # Match PE 01's LZX chunk boundaries for the 7 MB of unchanged firmware.
+    # This keeps the optional in-memory update small enough for dodge's 3 MB FD.
+    pad=0
+    for attempt in range(3):
+        extra = []
+        if pad:
+            (out/"pad.c").write_text('#pragma section(".rdata$op13",read)\n'
+                f'__declspec(allocate(".rdata$op13")) const unsigned char op13_firmware_pad[{pad}]={{0}};\n',
+                encoding="ascii")
+            run(LLVM/"clang.exe","--target=aarch64-pc-windows-msvc","-ffreestanding","-c","pad.c",
+                "-o","pad.obj",cwd=out)
+            extra=["/include:op13_firmware_pad","pad.obj"]
+        run(LLVM / "lld-link.exe", "/nodefaultlib", "/entry:entry", "/subsystem:windows,6.02",
+            "/machine:" + arch, "/timestamp:0", "/dynamicbase", "/nxcompat", "/opt:ref", "/opt:icf",
+            "/libpath:" + str(SDK / "Lib" / VER / "um" / arch), "lab.obj", "payload.res", *extra,
+            "kernel32.lib", "user32.lib", "gdi32.lib", "advapi32.lib", "winhttp.lib",
+            "bcrypt.lib", "/out:" + file, cwd=out)
+        if arch!="arm64" or tag!=rel.TAG:
+            break
+        with pefile.PE(str(out/file)) as pe:
+            entry=next(r for group in pe.DIRECTORY_ENTRY_RESOURCE.entries if group.id==10
+                       for r in group.directory.entries if r.id==102)
+            pos=pe.get_offset_from_rva(entry.directory.entries[0].data.struct.OffsetToData)
+        delta=(703280-pos)%32768
+        if not delta:
+            print("Aligned firmware resource",pos,"padding",pad)
+            break
+        if delta%512:
+            raise ValueError("Firmware could not align to PE 01 LZX chunk with file alignment")
+        pad=(pad+delta)%32768
+    else:
+        raise ValueError("Firmware chunk alignment did not converge")
     print(file, (out / file).stat().st_size, "SHA256", hashlib.sha256((out / file).read_bytes()).hexdigest())
     if arch == "x64":
         shutil.copyfile(LAN / "reports" / "20261208-153201-three-point.bin", out / "sample.bin")
@@ -75,10 +104,14 @@ def build(arch, source, tag=""):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--driver", type=Path, default=LAN / FILES[0])
-    p.add_argument("--tag", default="lab2")
+    p.add_argument("--driver", type=Path, default=rel.DRIVER)
+    p.add_argument("--tag", default=rel.TAG)
     args = p.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,20}", args.tag):
         p.error("Invalid output tag")
+    if args.tag==rel.TAG and rel.sha(args.driver)!=rel.DRIVER_HASH:
+        p.error("Q5 requires the checked q5-ordered ARM64 driver")
+    if (ROOT/"out"/args.tag/"source").exists() or args.tag in ("Q1","Q2","Q3","Q4","Q4R","lab2"):
+        p.error("Archived version, use a new tag")
     build("x64", args.driver, args.tag)
     build("arm64", args.driver, args.tag)
