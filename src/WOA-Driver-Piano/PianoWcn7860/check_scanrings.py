@@ -49,16 +49,66 @@ void entry(void) {
 }
 """
 
-def main():
+POSTMODEL=r"""
+__declspec(dllimport) void __stdcall ExitProcess(unsigned);
+#define CHECK(x) do { if (!(x)) ExitProcess(__LINE__); } while (0)
+#define ath12k_info(...) ((void)0)
+#define EINVAL 22
+#define EBUSY 16
+#define EIO 5
+#define HAL_SRNG_SW2RXDMA_BUF0 160
+#define HAL_SRNG_DIR_SRC 0
+#define HAL_SRNG_FLAGS_LMAC_RING 8
+#define dma_rmb() ((void)0)
+#define READ_ONCE(x) (x)
+struct hal_srng { int initialized,ring_dir,flags;struct{struct{unsigned hp,*tp_addr;}src_ring;}u; };
+struct ath12k_base { struct { unsigned device; } id; struct { struct hal_srng srng_list[161]; }hal; };
+static struct ath12k_base b;
+static unsigned tail,step,mode;
+int op13_prime_scan(struct ath12k_base *ab);
+static int op13_configure_rings(struct ath12k_base *ab){
+    CHECK(!step && ab==&b);
+    step=1;
+    CHECK(op13_prime_scan(ab)==-EBUSY);
+    if (mode==2)tail=2;
+    return mode==1?-110:0;
+}
+static int op13_scan_refill(struct ath12k_base *ab){
+    CHECK(step==1 && ab==&b);
+    step=2;
+    if(mode==3)return -12;
+    if(mode!=4)b.hal.srng_list[160].u.src_ring.hp=1022;
+    return 0;
+}
+"""
+POSTTEST=r"""
+void entry(void) {
+    struct hal_srng *s=&b.hal.srng_list[160];
+    b.id.device=0x110e;
+    s->flags=8;s->initialized=1;s->u.src_ring.tp_addr=&tail;
+    for(mode=0;mode<7;mode++){
+        CHECK(!ath12k_dp_rx_htt_setup(&b));
+        step=0;tail=mode==5?2:0;s->u.src_ring.hp=mode==6?2:0;
+        int ret=op13_prime_scan(&b);
+        int expected=mode==0?0:mode==1?-110:mode==2?-EBUSY:mode==3?-12:mode==4?-EIO:-EINVAL;
+        CHECK(ret==expected);
+        CHECK(step==(mode>=5?0:mode==1||mode==2?1:2));
+        CHECK(op13_prime_scan(&b)==(mode?-EBUSY:0));
+    }
+    ExitProcess(0);
+}
+"""
+
+def trial(profile,model,test):
     with tempfile.TemporaryDirectory() as tmp:
         d=Path(tmp)
-        stage(BASE,d,"scanrings")
+        stage(BASE,d,profile)
         s=(d/"generated/dp_rx.c").read_text("utf-8")
         block=s[s.index("static struct ath12k_base *op13_ring_owner;"):s.index("/* OP13 scan rings end.")]
         mac=(d/"generated/mac.c").read_text("utf-8")
         i=mac.index("ret = op13_prime_scan(ar->ab);")
         assert mac.index("if (ret)",i)<mac.index("ath12k_wmi_send_scan_start_cmd(ar, arg);",i)
-        (d/"rings.c").write_bytes((MODEL+block+TEST).encode("ascii"))
+        (d/"rings.c").write_bytes((model+block+test).encode("ascii"))
         subprocess.run([LLVM/"clang.exe","--target=x86_64-pc-windows-msvc","-std=c11","-ffreestanding",
                         "-O2","-Wall","-Werror","-c","rings.c","-o","rings.obj"],cwd=d,check=True)
         subprocess.run([LLVM/"lld-link.exe","/entry:entry","/nodefaultlib","/machine:x64","/subsystem:console",
@@ -66,7 +116,11 @@ def main():
         code=subprocess.run([d/"rings.exe"],cwd=d,timeout=5).returncode
         if code:
             raise ValueError(f"Failed at rings.c line {code}")
-    print("PASS: late ring setup, owner, ordering, recursion, short refill, setup failure, repeated scans")
+    print("PASS:",profile,"owner, ordering, recursion, short refill, setup failure, repeated scans")
+
+def main():
+    trial("scanrings",MODEL,TEST)
+    trial("postlast",POSTMODEL,POSTTEST)
 
 if __name__=="__main__":
     main()

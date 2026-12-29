@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast")
 
 
 def replace(text, old, new, count=1):
@@ -724,6 +724,42 @@ def require_consumed(text):
     return text
 
 
+def publish_after_config(text):
+    """Keep the supply head at zero through both MACs and both filters."""
+    old = r'''	op13_rings = OP13_BUSY;
+	int ret = op13_scan_refill(ab);
+	if (!ret)
+		ret = op13_configure_rings(ab);'''
+    new = r'''	op13_rings = OP13_BUSY;
+	struct hal_srng *s = &ab->hal.srng_list[HAL_SRNG_SW2RXDMA_BUF0];
+	if (!s->initialized || s->ring_dir != HAL_SRNG_DIR_SRC ||
+	    !(s->flags & HAL_SRNG_FLAGS_LMAC_RING) || !s->u.src_ring.tp_addr ||
+	    s->u.src_ring.hp || READ_ONCE(*s->u.src_ring.tp_addr)) {
+		op13_rings = OP13_FAILED;
+		return -EINVAL;
+	}
+	int ret = op13_configure_rings(ab);
+	dma_rmb();
+	if (!ret && (s->u.src_ring.hp || READ_ONCE(*s->u.src_ring.tp_addr)))
+		ret = -EBUSY;
+	if (!ret)
+		ret = op13_scan_refill(ab);
+	if (!ret && !s->u.src_ring.hp)
+		ret = -EIO;
+	ath12k_info(ab, "rx_fill posted_after_config hp=%u tp=%u rc=%d\n",
+		    s->u.src_ring.hp, READ_ONCE(*s->u.src_ring.tp_addr), ret);'''
+    return replace(text, old, new)
+
+
+def observe_start(text):
+    site = "\tret = op13_prime_scan(ar->ab);\n\tif (ret)\n\t\treturn ret;"
+    return replace(text, site, """	ret = op13_prime_scan(ar->ab);
+	if (ret) {
+		op13_scan_trace(ar->ab, 4, ret);
+		return ret;
+	}""")
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -747,7 +783,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+f.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    compact = profile == "compact"
+    postlast = profile == "postlast"
+    compact = postlast or profile == "compact"
     scanfull = compact or profile == "scanfull"
     scanrings = scanfull or profile == "scanrings"
     wrppage = scanrings or profile == "wrppage"
@@ -767,7 +804,10 @@ def stage(root, out, profile):
     if wrppage:
         edit(src / "hal.c", page_wrp)
     if delayed:
-        edit(src / "mac.c", scan_progress if scanfull else call_scan_rings if scanrings else scan_refill)
+        def mac(s):
+            result = scan_progress(s) if scanfull else call_scan_rings(s) if scanrings else scan_refill(s)
+            return observe_start(result) if postlast else result
+        edit(src / "mac.c", mac)
     if credit:
         def wmi(s):
             result = drain_wmi(s)
@@ -796,7 +836,8 @@ def stage(root, out, profile):
         if paired and not scanfull: traced = paired_rx(traced, windowed)
         if delayed: traced = late_seed(traced)
         if scanrings: traced = scan_rings(traced)
-        return compact_rings(traced) if compact else traced
+        if compact: traced = compact_rings(traced)
+        return publish_after_config(traced) if postlast else traced
     edit(src / "dp_rx.c", rx)
     if aligned:
         edit(src / "dp_mon.c", lambda s: align_rx(s, True))
