@@ -6,8 +6,9 @@
  * - Automatic fallback to HBP raw 17x38 grid (0x13) if LBP emits no 0x11
  * - Exposes \\.\Op13Touch for Op13TouchAgent.exe + writes diagnostics to \SystemRoot\Op13TouchLive.log
  */
-#include <ntddk.h>
+#include <ntifs.h>
 #include <stdint.h>
+#include "TouchHealth.h"
 #include "../Op13SynaTouch/protocol/syna_tcm.h"
 #include "../Op13SynaTouch/driver/op13_touch_shared.h"
 
@@ -182,6 +183,29 @@ static void submit_frame(const SynaTouchFrame *f) {
     KeReleaseSpinLock(&g_lock, irql);
 }
 
+static NTSTATUS resume_reports(void) {
+    /* Same volatile settings as startup, without touching the reset line.
+     * Confirm the panel and format before accepting reports again. */
+    const uint8_t wake[3]={1,1,0}, report[3]={0x11,2,0}, touch=SYNA_REPORT_TOUCH;
+    uint8_t data[256]={0};
+    SynaApplicationInfo app={0};
+    size_t n=0;
+    (void)tcm_cmd(SYNA_CMD_EXIT_DEEP_SLEEP,NULL,0,NULL,0,NULL);
+    NTSTATUS st=tcm_cmd(SYNA_CMD_GET_APPLICATION_INFO,NULL,0,data,sizeof(data),&n);
+    if(!NT_SUCCESS(st) || !n || n>sizeof(data) ||
+       SynaTcmParseApplicationInfo(data,n,&app)!=SYNA_RESULT_OK ||
+       !app.max_x || !app.max_y || app.max_x!=g_app.max_x || app.max_y!=g_app.max_y)
+        return STATUS_DEVICE_NOT_READY;
+    if(!NT_SUCCESS(st=tcm_cmd(0x24,wake,sizeof(wake),NULL,0,NULL)))return st;
+    if(!NT_SUCCESS(st=tcm_cmd(0x24,report,sizeof(report),NULL,0,NULL)))return st;
+    st=tcm_cmd(SYNA_CMD_GET_TOUCH_REPORT_CONFIG,NULL,0,data,sizeof(data),&n);
+    if(!NT_SUCCESS(st) || !n || n>sizeof(data))return STATUS_DEVICE_PROTOCOL_ERROR;
+    if(!NT_SUCCESS(st=tcm_cmd(SYNA_CMD_ENABLE_REPORT,&touch,1,NULL,0,NULL)))return st;
+    RtlCopyMemory(g_rcfg,data,n);
+    g_rcfg_len=n;
+    return STATUS_SUCCESS;
+}
+
 static void worker_thread(PVOID ctx) {
     UNREFERENCED_PARAMETER(ctx);
     log_s("=== Op13TouchLive start ===\r\n");
@@ -207,7 +231,7 @@ static void worker_thread(PVOID ctx) {
 
     uint8_t resp[256];
     size_t rlen = 0;
-    SynaTcmMessage m;
+    SynaTcmMessage m={0};
     NTSTATUS st = spi_read_msg(&m);
     log_hex("startup_st=", (ULONG)st); log_hex("raw0=", *(ULONG *)&g_rx[0]); log_hex("code=", m.code); log_hex("len=", (ULONG)m.payload_length); log_nl();
     log_flush();
@@ -230,6 +254,7 @@ static void worker_thread(PVOID ctx) {
     /* Read factory Android LBP touch report config directly (no overwrite needed!) */
     st = tcm_cmd(SYNA_CMD_GET_TOUCH_REPORT_CONFIG, NULL, 0, g_rcfg, sizeof(g_rcfg), &g_rcfg_len);
     log_hex("get_rcfg=", (ULONG)st); log_hex("len=", (ULONG)g_rcfg_len);
+    if (!NT_SUCCESS(st) || g_rcfg_len>sizeof(g_rcfg)) g_rcfg_len=0;
     if (g_rcfg_len >= 8) {
         log_hex("c0=", *(ULONG *)&g_rcfg[0]);
         log_hex("c1=", *(ULONG *)&g_rcfg[4]);
@@ -266,36 +291,41 @@ static void worker_thread(PVOID ctx) {
     log_hex("en11=", (ULONG)st_en11); log_nl();
     log_flush();
 
-    ULONG cnt11 = 0, cnt_other = 0, last_code = 0, last_len = 0, parse_ok = 0, parse_err = 0;
+    ULONG cnt11 = 0, cnt_other = 0, last_code = 0, parse_ok = 0, parse_err = 0;
+    OP13_RECOVERY health={0};
     ULONG ticks = 0;
     while (!InterlockedCompareExchange(&g_stop, 0, 0)) {
         BOOLEAN irq_low = (r32(g_irq, 4u) & 1u) == 0u;
         ++ticks;
+        unsigned int event=OP13_QUIET;
         for (int k = 0; k < (irq_low ? 4 : 1); ++k) {
-            if (!NT_SUCCESS(spi_read_msg(&m))) break;
+            if (!NT_SUCCESS(spi_read_msg(&m))) {
+                if(event==OP13_QUIET)event=OP13_BAD_READ;
+                break;
+            }
+            if(m.code==SYNA_REPORT_IDENTIFY || m.code==SYNA_STATUS_NOT_EXECUTED_IN_DEEP_SLEEP){
+                event=OP13_RESTART;
+                break;
+            }
             if (m.code == SYNA_STATUS_IDLE) break;
             last_code = m.code;
-            last_len = (ULONG)m.payload_length;
             if (m.code == SYNA_REPORT_TOUCH) {
                 ++cnt11;
                 SynaTouchFrame frame;
                 int pr = SynaTcmParseTouchReport(g_rcfg, g_rcfg_len, m.payload, m.payload_length, SYNA_TCM_MAX_CONTACTS, &frame);
                 if (pr == SYNA_RESULT_OK) {
                     ++parse_ok;
+                    event=OP13_REPORT;
                     submit_frame(&frame);
                     if (parse_ok <= 8) {
                         log_hex("T11 cnt=", frame.parsed_contacts);
-                        if (frame.parsed_contacts > 0) {
-                            log_hex("x0=", frame.contacts[0].x);
-                            log_hex("y0=", frame.contacts[0].y);
-                            log_hex("id0=", frame.contacts[0].index);
-                            log_hex("cls0=", frame.contacts[0].classification);
-                        }
+                        /* Contact positions never enter the diagnostic log. */
                         log_nl();
                         log_flush();
                     }
                 } else {
                     ++parse_err;
+                    if(event==OP13_QUIET)event=OP13_BAD_READ;
                     if (parse_err <= 4) {
                         log_hex("T11_PARSE_ERR=", (ULONG)pr); log_hex("len=", (ULONG)m.payload_length); log_nl();
                         log_flush();
@@ -310,7 +340,24 @@ static void worker_thread(PVOID ctx) {
             }
             if ((r32(g_irq, 4u) & 1u) != 0u) break;
         }
-        if ((ticks % 250u) == 0u) {
+        if(op13_recovery_step(&health,event,irq_low) && !InterlockedCompareExchange(&g_stop,0,0)){
+            KIRQL irql;
+            KeAcquireSpinLock(&g_lock,&irql);
+            g_state.ready=0;
+            g_state.count=0;
+            RtlZeroMemory(g_state.contacts,sizeof(g_state.contacts));
+            ++g_state.seq;
+            KeReleaseSpinLock(&g_lock,irql);
+            NTSTATUS recovered=resume_reports();
+            KeAcquireSpinLock(&g_lock,&irql);
+            g_state.ready=NT_SUCCESS(recovered)?1u:0u;
+            ++g_state.seq;
+            KeReleaseSpinLock(&g_lock,irql);
+            if(!NT_SUCCESS(recovered))health.pending=1;
+            log_hex("resume=",health.attempts);log_hex("status=",recovered);log_nl();
+            log_flush();
+        }
+        if ((ticks % 250u) == 0u && g_log_pos+120<sizeof(g_log)) {
             log_hex("HB ticks=", ticks); log_hex("cnt11=", cnt11); log_hex("other=", cnt_other);
             log_hex("last_c=", last_code); log_hex("irq=", (r32(g_irq, 4u) & 1u) == 0u ? 1u : 0u); log_nl();
             log_flush();
@@ -345,8 +392,9 @@ static NTSTATUS disp_read(PDEVICE_OBJECT dev, PIRP irp) {
         irp->IoStatus.Status = STATUS_SUCCESS;
         irp->IoStatus.Information = sizeof(OP13_TOUCH_STATE);
     }
+    NTSTATUS completed=irp->IoStatus.Status;
     IoCompleteRequest(irp, IO_NO_INCREMENT);
-    return irp->IoStatus.Status;
+    return completed;
 }
 
 static VOID driver_unload(PDRIVER_OBJECT drv) {
@@ -393,7 +441,8 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT drv, PUNICODE_STRING reg) {
     if (!NT_SUCCESS(st)) { driver_unload(drv); return st; }
     g_dev->Flags |= DO_BUFFERED_IO;
     IoDeleteSymbolicLink(&sym_name);
-    IoCreateSymbolicLink(&sym_name, &dev_name);
+    st=IoCreateSymbolicLink(&sym_name, &dev_name);
+    if (!NT_SUCCESS(st)) { driver_unload(drv); return st; }
 
     drv->DriverUnload = driver_unload;
     drv->MajorFunction[IRP_MJ_CREATE] = disp_create_close;
@@ -402,9 +451,13 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT drv, PUNICODE_STRING reg) {
 
     HANDLE hTh = NULL;
     st = PsCreateSystemThread(&hTh, THREAD_ALL_ACCESS, NULL, NULL, NULL, worker_thread, NULL);
-    if (NT_SUCCESS(st) && hTh) {
-        ObReferenceObjectByHandle(hTh, THREAD_ALL_ACCESS, *PsThreadType, KernelMode, (PVOID *)&g_thread, NULL);
-        ZwClose(hTh);
+    if (!NT_SUCCESS(st)) { driver_unload(drv); return st; }
+    st=ObReferenceObjectByHandle(hTh, SYNCHRONIZE, *PsThreadType, KernelMode, (PVOID *)&g_thread, NULL);
+    if (!NT_SUCCESS(st)) {
+        InterlockedExchange(&g_stop,1);
+        ZwWaitForSingleObject(hTh,FALSE,NULL);
     }
-    return STATUS_SUCCESS;
+    ZwClose(hTh);
+    if (!NT_SUCCESS(st))driver_unload(drv);
+    return st;
 }

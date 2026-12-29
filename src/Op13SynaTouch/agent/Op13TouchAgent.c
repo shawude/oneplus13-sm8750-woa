@@ -12,12 +12,6 @@ static void *my_memset(void *d, int c, size_t n) {
     return d;
 }
 
-static size_t my_strlen(const char *s) {
-    size_t n = 0;
-    while (s[n]) ++n;
-    return n;
-}
-
 static void log_str(HANDLE hLog, const char *s) {
     if (hLog == INVALID_HANDLE_VALUE) return;
     DWORD w = 0;
@@ -52,14 +46,65 @@ static void map_coords(uint16_t rx, uint16_t ry, LONG scr_w, LONG scr_h, LONG *o
     if (*oy >= scr_h) *oy = scr_h - 1;
 }
 
-static void send_mouse_abs(LONG px, LONG py, LONG scr_w, LONG scr_h, DWORD flags) {
+static BOOL send_mouse_abs(LONG px, LONG py, LONG scr_w, LONG scr_h, DWORD flags) {
     INPUT inp;
     my_memset(&inp, 0, sizeof(inp));
     inp.type = INPUT_MOUSE;
     inp.mi.dx = (LONG)(((uint64_t)px * 65535ULL) / (uint64_t)(scr_w > 1 ? scr_w - 1 : 1));
     inp.mi.dy = (LONG)(((uint64_t)py * 65535ULL) / (uint64_t)(scr_h > 1 ? scr_h - 1 : 1));
     inp.mi.dwFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE | flags;
-    SendInput(1, &inp, sizeof(INPUT));
+    return SendInput(1, &inp, sizeof(INPUT)) == 1;
+}
+
+// ERROR_NOT_READY is transient. Re-use the identical frame before reading
+// another one, including the final UP, or Windows can retain an old contact.
+static BOOL deliver(UINT32 n, POINTER_TOUCH_INFO *p) {
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        if (InjectTouchInput(n,p)) return TRUE;
+        if (GetLastError() != ERROR_NOT_READY || attempt == 2) return FALSE;
+        Sleep(1);
+    }
+    return FALSE;
+}
+
+static HANDLE open_sensor(void) {
+    return CreateFileW(L"\\\\.\\Op13Touch", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                       NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+}
+
+static BOOL is_active(const uint8_t *slots) {
+    for (unsigned i=0; i<OP13_MAX_CONTACTS; ++i) if (slots[i]) return TRUE;
+    return FALSE;
+}
+
+static void cancel_fingers(uint8_t *down,const LONG *x,const LONG *y) {
+    POINTER_TOUCH_INFO batch[OP13_MAX_CONTACTS];
+    UINT32 n=0;
+    for(unsigned s=0; s<OP13_MAX_CONTACTS; ++s) {
+        if(!down[s])continue;
+        POINTER_TOUCH_INFO *p=&batch[n++];
+        my_memset(p,0,sizeof(*p));
+        p->pointerInfo.pointerType=PT_TOUCH;
+        p->pointerInfo.pointerId=s;
+        p->pointerInfo.ptPixelLocation.x=x[s];
+        p->pointerInfo.ptPixelLocation.y=y[s];
+        p->pointerInfo.pointerFlags=POINTER_FLAG_UP | POINTER_FLAG_CANCELED;
+        down[s]=0;
+    }
+    if(n)deliver(n,batch);
+}
+
+static BOOL sample_valid(const OP13_TOUCH_STATE *state,DWORD bytes) {
+    if(bytes!=sizeof(*state) || state->magic!=OP13_TOUCH_MAGIC ||
+       !state->ready || state->count>OP13_MAX_CONTACTS) return FALSE;
+    unsigned seen=0;
+    for(unsigned i=0;i<state->count;i++) {
+        const OP13_CONTACT *p=&state->contacts[i];
+        if(!p->active || p->slot>=OP13_MAX_CONTACTS || p->x>=OP13_LOGICAL_W ||
+           p->y>=OP13_LOGICAL_H || (seen&(1u<<p->slot)))return FALSE;
+        seen|=1u<<p->slot;
+    }
+    return TRUE;
 }
 
 void WinMainCRTStartup(void) {
@@ -70,15 +115,9 @@ void WinMainCRTStartup(void) {
     log_hex(hLog, "ScrH=", (uint32_t)GetSystemMetrics(SM_CYSCREEN));
 
     HANDLE hDev = INVALID_HANDLE_VALUE;
-    for (int tries = 0; tries < 60; ++tries) {
-        hDev = CreateFileW(L"\\\\.\\Op13Touch", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-        if (hDev != INVALID_HANDLE_VALUE) break;
-        Sleep(500);
-    }
-    log_hex(hLog, "OpenDev=", hDev != INVALID_HANDLE_VALUE ? 1u : GetLastError());
-    if (hDev == INVALID_HANDLE_VALUE) {
-        if (hLog != INVALID_HANDLE_VALUE) CloseHandle(hLog);
-        ExitProcess(1);
+    while (hDev == INVALID_HANDLE_VALUE) {
+        hDev = open_sensor();
+        if (hDev == INVALID_HANDLE_VALUE) Sleep(500);
     }
 
     BOOL use_touch = InitializeTouchInjection(OP13_MAX_CONTACTS, TOUCH_FEEDBACK_DEFAULT);
@@ -106,17 +145,58 @@ void WinMainCRTStartup(void) {
     LONG last_tap_x = -10000, last_tap_y = -10000;
     BOOL mouse_down = FALSE;
     LONG last_mx = 0, last_my = 0;
-    int logged = 0;
+    BOOL initialized = use_touch, ignore_held = FALSE;
+    unsigned failures = 0;
+    DWORD last_frame = GetTickCount(), retry_after = last_frame;
+    LONG previous_w = 0, previous_h = 0;
 
     for (;;) {
         DWORD got = 0;
-        if (ReadFile(hDev, &st, sizeof(st), &got, NULL) && got == sizeof(st) && st.magic == OP13_TOUCH_MAGIC) {
-            if (st.seq != last_seq) {
+        DWORD now = GetTickCount();
+        if (!ReadFile(hDev,&st,sizeof(st),&got,NULL) || !sample_valid(&st,got)) {
+            if (++failures < 6) { Sleep(5); continue; }
+            cancel_fingers(prev_active,prev_x,prev_y);
+            if (mouse_down) mouse_down = !send_mouse_abs(last_mx,last_my,previous_w,previous_h,MOUSEEVENTF_LEFTUP);
+            ignore_held = TRUE;
+            CloseHandle(hDev);
+            do {
+                Sleep(200);
+                hDev = open_sensor();
+            } while (hDev == INVALID_HANDLE_VALUE);
+            last_seq = 0; failures = 0; last_frame = GetTickCount(); last_tap_up_tick = 0;
+            continue;
+        }
+        failures=0;
+        if (st.seq == last_seq && (DWORD)(now - last_frame) >= 2500 &&
+            (is_active(prev_active) || mouse_down)) {
+            // A stale contact is canceled, never synthesized as another tap.
+            cancel_fingers(prev_active,prev_x,prev_y);
+            if(mouse_down)mouse_down=!send_mouse_abs(last_mx,last_my,previous_w,previous_h,MOUSEEVENTF_LEFTUP);
+            ignore_held=TRUE; last_tap_up_tick=0; last_frame=now;
+        }
+        {
+            if (st.seq != last_seq || ignore_held) {
+                last_frame = now;
                 last_seq = st.seq;
                 LONG scr_w = GetSystemMetrics(SM_CXSCREEN);
                 LONG scr_h = GetSystemMetrics(SM_CYSCREEN);
                 if (scr_w <= 0) scr_w = 1440;
                 if (scr_h <= 0) scr_h = 3168;
+                if (previous_w && (previous_w!=scr_w || previous_h!=scr_h)) {
+                    // The OS has already canceled injected contacts on display change.
+                    my_memset(prev_active,0,sizeof(prev_active));
+                    ignore_held=TRUE;last_tap_up_tick=0;
+                }
+                previous_w=scr_w;previous_h=scr_h;
+                if(ignore_held) {
+                    if(mouse_down)mouse_down=!send_mouse_abs(last_mx,last_my,scr_w,scr_h,MOUSEEVENTF_LEFTUP);
+                    if(!st.count && !mouse_down)ignore_held=FALSE;
+                    Sleep(5);continue;
+                }
+                if(!use_touch && !mouse_down && (DWORD)(now-retry_after)>=2500) {
+                    if(!initialized)initialized=InitializeTouchInjection(OP13_MAX_CONTACTS,TOUCH_FEEDBACK_DEFAULT);
+                    use_touch=initialized;retry_after=now;
+                }
 
                 uint8_t cur_active[OP13_MAX_CONTACTS];
                 LONG cur_x[OP13_MAX_CONTACTS];
@@ -208,22 +288,20 @@ void WinMainCRTStartup(void) {
                         ti->rcContact.top    = (y >= 4) ? y - 4 : 0;
                         ti->rcContact.bottom = y + 4;
 
-                        prev_active[s] = cur_active[s];
-                        prev_x[s] = x;
-                        prev_y[s] = y;
                     }
                     if (cnt > 0) {
-                        BOOL ok = InjectTouchInput(cnt, infos);
-                        if (logged < 5) {
-                            logged++;
-                            log_hex(hLog, "inj_ok=", (uint32_t)ok);
-                            if (!ok) {
-                                log_hex(hLog, "inj_err=", GetLastError());
-                                log_str(hLog, "Switching to SendInput mouse fallback\r\n");
-                                use_touch = FALSE;
+                        if (deliver(cnt,infos)) {
+                            for(UINT32 k=0;k<cnt;k++) {
+                                UINT32 slot=infos[k].pointerInfo.pointerId;
+                                prev_active[slot]=cur_active[slot];
+                                prev_x[slot]=infos[k].pointerInfo.ptPixelLocation.x;
+                                prev_y[slot]=infos[k].pointerInfo.ptPixelLocation.y;
                             }
-                        } else if (!ok) {
-                            use_touch = FALSE;
+                        } else {
+                            cancel_fingers(prev_active,prev_x,prev_y);
+                            use_touch=FALSE;retry_after=GetTickCount();last_tap_up_tick=0;
+                            ignore_held=st.count!=0;
+                            Sleep(2);continue;
                         }
                     }
                 }
@@ -238,14 +316,14 @@ void WinMainCRTStartup(void) {
                         last_mx = cur_x[found];
                         last_my = cur_y[found];
                         if (!mouse_down) {
-                            send_mouse_abs(last_mx, last_my, scr_w, scr_h, MOUSEEVENTF_LEFTDOWN);
-                            mouse_down = TRUE;
+                            mouse_down = send_mouse_abs(last_mx,last_my,scr_w,scr_h,MOUSEEVENTF_LEFTDOWN);
+                            if(!mouse_down)ignore_held=TRUE;
                         } else {
                             send_mouse_abs(last_mx, last_my, scr_w, scr_h, 0);
                         }
                     } else if (mouse_down) {
-                        send_mouse_abs(last_mx, last_my, scr_w, scr_h, MOUSEEVENTF_LEFTUP);
-                        mouse_down = FALSE;
+                        mouse_down = !send_mouse_abs(last_mx,last_my,scr_w,scr_h,MOUSEEVENTF_LEFTUP);
+                        if(mouse_down)ignore_held=TRUE;
                     }
                 }
             }
