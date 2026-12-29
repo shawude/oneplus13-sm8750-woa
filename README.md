@@ -4,6 +4,12 @@
 
 我用的是国行一加 13（PJZ110，代号 `dodge`），处理器是骁龙 8 至尊版 SM8750，安卓底包是 Android 17。UEFI 基于 [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium)，测试用的系统是 BYDJ PE V3.0.3（Windows 11 24H2 ARM64，26100.1742）。
 
+## 现在一根线能做什么？
+
+一加 13 在 **WinPE 里已经跑通 USB-C 双向通信**。v50 RAM 搭配 C8，电脑收到了两帧 Wi-Fi 诊断数据，核对完随机数和文件后发回 ACK，手机也显示收到确认。现在查 Wi-Fi 不用来回换 U 盘了。
+
+独立的 [v51 UEFI 试验版](images/Mu-dodge-WOA-v51-uefi.img) 在高级工具里加了三键 Shell、UFS 与 RPMB 只读信息和独立的 USB 调试入口。这份镜像不含 Windows 和私有 PE。UEFI 调试入口还缺真机握手，先前跑通的是进 WinPE 后的 C8。版本记录和按键说明见[调试台](op13-lab/README.md)。
+
 ## 想进桌面，选哪个镜像？
 
 先用 [v35](images/Mu-dodge-WOA-v35-usb-host.img)，键鼠就是在这版上试通的。后面几个版本主要在折腾触控和 UEFI 菜单。想跟着做 USB-C 直连测试的话，用带中文横屏菜单的 [v43](images/Mu-dodge-WOA-v43-uefi-zh-landscape.img)。
@@ -24,19 +30,17 @@ fastboot boot images/Mu-dodge-WOA-v35-usb-host.img
 
 直连电脑时，主机换成了电脑，手机得切到设备模式。现在调一次驱动，看日志还得接网线或者来回插 U 盘。我想省掉这一步，直接插一根线，让电脑发个请求，手机把刚采到的数据传回来。
 
-这套直连程序从 C1 改到了 C5。C3 在手机上试了两次，都卡在 `U1`。屏幕上显示 UFX 已绑定，问题码是 `0`，但程序没找到通信子设备，电脑也就收不到报告。
+C6 进过设备模式，但只收到 Attach，等不到电脑复位。C7 在加载控制器时遇到代码 39。C8 调整了驱动链接和节布局，保留只在设备模式和用户确认接线后才启用的会话信号。这轮用的测试编号是 `1209:0001`，没有在电脑上装驱动。
 
-后来在 C4 补了两处 USBFN 默认配置。C5 会在控制器已启动却没有子设备时再扫一次。为了确认数据能来回走，电脑还会发一个随机数，让手机在下一帧原样带回来。**C5 的离线测试已过，C4 和 C5 都还缺真机直连成功的记录。**
+接线和操作步骤写在[调试台说明](op13-lab/README.md)里。遇到报错可以对照 [USB-C 实验记录](op13-lab/usb-c/README.md)里的错误码，核对旧包用 [C1 到 C8 的 SHA-256 清单](op13-lab/checksums/)。
 
-接线和操作步骤写在[调试台说明](op13-lab/README.md)里。遇到报错可以对照 [USB-C 实验记录](op13-lab/usb-c/README.md)里的错误码，核对旧包用 [C1 到 C5 的 SHA-256 清单](op13-lab/checksums/)。
-
-> **别在电脑上安装 `Op13Link.inf`。** 它匹配的是通用 USB 主控制器，只给这台手机的测试 PE 用。电脑端直接用系统自带的 WinUSB。
+> **别在电脑上安装 `Op13Link.inf` 或 `Op13Session.inf`。** 它匹配的是通用 USB 主控制器，只给这台手机的测试 PE 用。电脑端直接用系统自带的 WinUSB。
 
 ## 触控、Wi-Fi 和显卡
 
 触控芯片是 Synaptics S3910。早期卡在供电和 SPI 读写上，后来加了 `TPL0 / OP13T001` 这个 ACPI 节点，改用 GPIO 模拟 SPI。[Op13TouchLive](src/Op13TouchLive/) 负责读触点，[Op13TouchAgent](src/Op13SynaTouch/agent/) 把坐标转成桌面输入。v35 还没有这个触控节点，第一次进 PE 记得备好键鼠。
 
-Wi-Fi 还没连上。WCN7860 的日志里，扫描结果一直是 0，报错 `-11`。后来又收到一份报告，核对了驱动版本，发现跑的还是旧版。Q2 能不能扫到热点，还得再测。
+Wi-Fi 扫描仍未通过。Q4R 已把 4096 项接收队列填到正常的 4095 项，分配失败为 0，CE4 却仍停在 20，扫描报 `-11`。Q5 改成等硬件组就绪后再启动无线接口。真机回传显示 CE4 在 161 仍能跟上，169 开始落后，WMI 命令 `0x4003` 超时。详细结果见[测试记录](op13-lab/V51.md)。
 
 [CPU 调频](src/Op13CpuFreq/)和 [Adreno A830](src/WOA-Driver-Piano/PianoA830/) 的改动也放上来了。桌面能正常显示，GPU 硬件加速还没验证。
 
@@ -61,7 +65,7 @@ Wi-Fi 还没连上。WCN7860 的日志里，扫描结果一直是 0，报错 `-1
 
 | 脚本 | 环境变量 | 要填的内容 |
 | --- | --- | --- |
-| [boot_once.py](op13-lab/boot_once.py) | `OP13_SERIAL` | 手机序列号。脚本会校验 `images/` 下的 v43 镜像。 |
+| [boot_once.py](op13-lab/boot_once.py) | `OP13_SERIAL` | 手机序列号。脚本会校验所选镜像。公开的独立版用 `--uefi`，RAM 版需在本地构建。 |
 | [transfer.py](op13-lab/usb-c/transfer.py) | `OP13_USB_VOLUME` | 原测试 U 盘的卷 GUID 路径。脚本还会核对盘上已有文件的哈希。 |
 | [build_touch_live.cmd](src/Op13TouchLive/build_touch_live.cmd) | `OP13_SIGN_SHA1` | 本机测试证书的 SHA-1 指纹。 |
 

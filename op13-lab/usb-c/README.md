@@ -2,7 +2,21 @@
 
 仅针对项目中的 PJZ110、v43、26100 ARM64 离线 PE。**不要在电脑或其他设备安装本目录中的 INF**，它匹配的 ACPI 主机标识是通用标识。手机执行程序还会核对专用 PE 文件、ARM64、X:、ACPI 触控节点、唯一 USB 控制器、触控服务、USB 外设已拔出和关键文件哈希。电脑接收端只调用系统内建 WinUSB，不导入证书。
 
-## 已知事实与假设
+## C8 真机记录
+
+2026 年 12 月 29 日，v50 RAM 的 WinPE 用单根数据线完成 C8 双向通信。测试时电脑没有安装额外驱动。电脑识别出 `1209:0001`，手机报告 USBFN SuperSpeed，电脑发出新的随机数，手机在第二帧带回相同值。两帧落盘回读通过，手机显示收到最终 ACK。这次传的是 Q4R 的真实 Wi-Fi 失败报告。
+
+| 版本 | 现象 | 处理 |
+|---|---|---|
+| C6 | 首次到 U5R，只收到 Attach。重新打开后 U1A，找不到子设备 | 区分两轮，检测到已撤销的子设备时提示先恢复主机 |
+| C7 | U1C，代码 39，状态 C0000018 | 在提示接线前加载失败。原包出现两个属性不一致的 .data 节 |
+| C8 | 实机两帧收发成功 | 用 MSVC 链接 ARM64 WDM 驱动，单独放置 KMDF 上下文类型信息，构建时检查节、导入和重定位 |
+
+C8 的上层过滤驱动只匹配这台测试 PE 的控制器资源。仅在用户确认已经接电脑、UFX 正在运行、DWC3 确认为设备角色后，才会尝试设置控制器会话有效信号。只修改固定的 QSCRATCH 位，结束时恢复，最长 120 秒。不写供电寄存器，也不向电脑开放磁盘、命令行或任意地址访问。实现对照 [Linux dwc3-qcom](https://github.com/torvalds/linux/blob/master/drivers/usb/dwc3/dwc3-qcom.c) 和 [SM8750 的同类实现](https://github.com/devnotcc/nx789j-woa/blob/main/ui/usbc/nxucm.c#L102-L170)。本次实测不能单独归因于某一处改动。
+
+**UEFI Link** 另用 `1209:0002` 和独立接口 GUID。固件只解析 16 字节请求，PC 校验两次 32 字节响应。它在运行 Windows 前使用，和下面的 WinPE UFX 故障码无关。
+
+## 历史记录
 
 - `gen_sm8750_acpi.py` 和项目中的 DSDT 只有 `USB0 / ACPI\PNP0D10`，由 USBXHCI 管理。`OP13T001` 是 `TPL0` 触摸占位节点，和 U 盘枚举不是同一台设备。项目的 `PlatformBootManager.c` 在 BDS 和 ExitBootServices 两处调用 `ForceDwc3HostMode`。当前源码还含后续版本的改动；这些文件不视为已逐字节还原 v43 源码。
 - 取自手机的 `op13_running.dtb` 包含 `snps,dwc3`、`dr_mode=otg`、`usb-role-switch`，另有 Qualcomm PHY 和 PMIC GLINK UCSI 节点。安卓硬件描述有双角色，不代表当前 PE 已经有完整的 Type-C 角色控制。
@@ -77,7 +91,7 @@ $py = '.\venv\Scripts\python.exe'
 ```
 
 - `extract_usb.py --iso "完整 ARM64 ISO 路径"` 从只读源和现有 `out/pe-offline-01/boot.wim` 对照 27 个文件，临时解出的 install.wim 在检查结束后移除；传 `--copy-missing` 只补不存在的本地文件。也可用 `--wim` 直接指定 install.wim。另需 7-Zip、wimlib、Windows SDK 26100、WDK、LLVM、Visual Studio C++、pefile、python-registry。没有将完整安装映像放进测试包。
-- `build_link.py --tag C6` 在本地新输出目录编译一份带新标签的构建。INF 未变化时复用既有测试目录签名并核验哈希。测试签名只针对本机 PE 已使用的测试证书。微软原版 SYS 不做修改。x64 版本仅作内嵌数据、排除宿主机、端点和包内容检查，ARM64 GUI 另核对 PE 导入与资源。不要将新标签视为新版本实测。
+- `build_link.py --tag C8 --test-cert <本机测试证书指纹>` 在本地新输出目录编译一份带新标签的构建。C8 复用包时会检查 INF、CAT、过滤驱动及其构建输入。测试签名只针对本机 PE 已使用的测试证书。微软原版 SYS 不做修改。x64 版本仅作内嵌数据、排除宿主机、端点和包内容检查，ARM64 GUI 另核对 PE 导入与资源。不要将新标签视为新版本实测。
 - 校验脚本对真实 ISO/PE SYSTEM 的类映射做对照，还在临时目录中验证 ACK 时机、写盘失败、异常包、重复接口、U 盘文件保护。测试过程不打开实际 USB 端点。
 
 - test_pe_logic.py 使用内存模型核对 KMDF、USBFN、C1–C4 配置兼容、外设保护与主机恢复。
