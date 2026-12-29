@@ -69,6 +69,13 @@ if os.environ.get("OP13_WIFI_BENCH")=="Q13":
     APP=ROOT/"out"/TAG/"arm64"/APP.name
     APP_HASH="c3e8f9077de9232bbb51f9db4d404250b82de8c7dacd2af1c946135d3eb627fc"
 
+if os.environ.get("OP13_WIFI_BENCH")=="Q14":
+    TAG="Q14"
+    DRIVER=DRIVER.parent.parent/"q14-compact"/DRIVER.name
+    DRIVER_HASH="44b7786776f354777c1113dc1e120cb9bac9edf7b2962b8ff85e6520081a99bf"
+    APP=ROOT/"out"/TAG/"arm64"/APP.name
+    APP_HASH="492a32891e3c8b5e0c6df6bdcdff26a39f40261c01f4547890dd665202fa88fa"
+
 def sha(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream,"sha256").hexdigest()

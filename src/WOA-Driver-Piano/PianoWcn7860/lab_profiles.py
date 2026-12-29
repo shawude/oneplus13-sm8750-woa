@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact")
 
 
 def replace(text, old, new, count=1):
@@ -691,6 +691,39 @@ def scan_progress(text):
 	}''')+text[end:]
 
 
+def compact_rings(text):
+    """Use the smaller, matched scan layout on the two-MAC PE target only."""
+    text = replace(text, "int refill_entries = full ? 4096 :", "int refill_entries = full ? 512 :")
+    text = replace(text, "int mac_entries = full ? 2048 :", "int mac_entries = full ? 512 :")
+    text = replace(text, "DP_RXDMA_ERR_DST_RING_SIZE);", "full ? 128 : DP_RXDMA_ERR_DST_RING_SIZE);")
+    text = replace(text, "DP_RXDMA_MON_STATUS_RING_SIZE);", "full ? 64 : DP_RXDMA_MON_STATUS_RING_SIZE);")
+    return replace(text, "rx_fill plan=%d mac=%d full=%d", "rx_fill plan=%d mac=%d compact=%d")
+
+
+def require_consumed(text):
+    """An accepted HTC skb already belongs to HTC. Never free it on timeout."""
+    i = text.index("static void op13_sample_htt(")
+    j = text.index("\n}", i)
+    body = replace(text[i:j], "static void op13_sample_htt(", "static int op13_sample_htt(")
+    body = replace(body, "return;", "return -EINVAL;", 4)
+    body = replace(body, "\tvolatile u32 *tail =", """	if (!s->initialized || s->ring_dir != HAL_SRNG_DIR_SRC)
+		return -EINVAL;
+	volatile u32 *tail =""")
+    text = text[:i]+body+r'''
+	dma_rmb();
+	if (ab->id.device == 0x110e && READ_ONCE(*tail) != head) {
+		ath12k_info(ab, "rx_fill stalled=%u sel=%d hp=%u tp=%u\n",
+			    ring, sel, head, READ_ONCE(*tail));
+		return -ETIMEDOUT;
+	}
+	return 0;'''+text[j:]
+    for selection in (0, 1):
+        old = f"\tif (!ret) op13_sample_htt(ab, dp->eid, ring_id, {selection});"
+        text = replace(text, old, f"""	if (!ret && ab->id.device == 0x110e)
+		return op13_sample_htt(ab, dp->eid, ring_id, {selection});""")
+    return text
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -714,7 +747,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+f.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    scanfull = profile == "scanfull"
+    compact = profile == "compact"
+    scanfull = compact or profile == "scanfull"
     scanrings = scanfull or profile == "scanrings"
     wrppage = scanrings or profile == "wrppage"
     modeack = wrppage or profile == "modeack"
@@ -752,7 +786,8 @@ def stage(root, out, profile):
     def htt(s):
         traced = trace_htt(s, quiet)
         if polling: traced = polled_htt(traced)
-        return paired_htt(traced) if paired else traced
+        if paired: traced = paired_htt(traced)
+        return require_consumed(traced) if compact else traced
     edit(src / "dp_htt.c", htt)
     aligned = quiet or profile == "aligned"
     def rx(s):
@@ -760,7 +795,8 @@ def stage(root, out, profile):
         if polling: traced = polled_rx(traced)
         if paired and not scanfull: traced = paired_rx(traced, windowed)
         if delayed: traced = late_seed(traced)
-        return scan_rings(traced) if scanrings else traced
+        if scanrings: traced = scan_rings(traced)
+        return compact_rings(traced) if compact else traced
     edit(src / "dp_rx.c", rx)
     if aligned:
         edit(src / "dp_mon.c", lambda s: align_rx(s, True))
