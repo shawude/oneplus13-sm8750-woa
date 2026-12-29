@@ -48,6 +48,28 @@ class Details(unittest.TestCase):
             self.assertFalse(h.control_detail([b"rx_fill path tried=4 passed=3 "+invalid]))
         self.assertFalse(h.control_detail([path.replace(b"passed=3",b"passed=0")]))
 
+    def test_scan_end(self):
+        end=b"rx_fill scan_end ok=1 start=1 done=1 reason=0 late=0 visits=20 exits=17 mgmt=23"
+        self.assertIn("固件已确认本次扫描正常结束",h.scan_end([end]))
+        self.assertIn("管理帧事件 23 条",h.scan_end([end]))
+        self.assertFalse(h.scan_end([end,end]))
+        self.assertTrue(h.scan_end([end,b"rx_fill scan_pt=0 rc=0",end]))
+        for a,b in ((b"reason=0",b"reason=1"),(b"start=1",b"start=2"),
+                    (b"done=1",b"done=0"),(b"visits=20",b"visits=21"),
+                    (b"exits=17",b"exits=99"),(b"mgmt=23",b"mgmt=xx")):
+            self.assertFalse(h.scan_end([end.replace(a,b)]))
+        fail=end.replace(b"ok=1",b"ok=0")
+        self.assertIn("中止",h.scan_end([fail]))
+        self.assertIn("原因 3",h.scan_end([fail.replace(b"reason=0",b"reason=3")]))
+        no=fail.replace(b"done=1 reason=0 late=0",b"done=0 reason=4294967295 late=4")
+        self.assertIn("没有匹配",h.scan_end([no]))
+        self.assertIn("4 条事件",h.scan_end([no]))
+        data=frame().rstrip(b"\0").replace(b"END\n",end+b"\nEND\n")
+        result=lambda raw:h.wifi_info(h.parse(raw.ljust(h.REPORT_LEN,b"\0")))
+        self.assertIn("固件已确认",result(data))
+        self.assertNotIn("固件已确认",result(data.replace(b"source=1",b"source=2")))
+        self.assertNotIn("固件已确认",result(data.replace(b"win32=0",b"win32=5")))
+
     def test_c9_frame(self):
         data=frame().rstrip(b"\0").replace(b"END\n",STALL+b"\nEND\n")
         result=lambda raw:h.wifi_info(h.parse(raw.ljust(h.REPORT_LEN,b"\0")))

@@ -159,6 +159,41 @@ def control_detail(rows):
     return f"固件回显通过 {passed}/{total}。{through}有回复，{after(miss)}首次未确认。"
 
 
+def scan_end(rows):
+    """Report matched WMI evidence separately from the app's completion callback."""
+    samples=[]
+    for row in rows:
+        if row.startswith(b"rx_fill scan_pt=0 "):
+            samples=[]
+        if row.startswith(b"rx_fill scan_end "):
+            samples.append(row)
+    if len(samples)!=1:
+        return ""
+    fields=re.fullmatch(rb"rx_fill scan_end ok=([01]) start=(\d{1,5}) done=(\d{1,5}) reason=(\d{1,10}) "
+                        rb"late=(\d{1,6}) visits=(\d{1,2}) exits=(\d{1,2}) mgmt=(\d{1,9})",samples[0])
+    if not fields:
+        return ""
+    ok,started,done,reason,unmatched,visits,exits,mgmt=map(int,fields.groups())
+    if (max(visits,exits)>20 or reason>0xffffffff or
+            (ok and (started!=1 or done!=1 or reason)) or
+            (not done and reason!=0xffffffff)):
+        return ""
+    if ok:
+        status="固件已确认本次扫描正常结束。"
+    elif not done:
+        status="没有匹配本次请求的扫描结束事件。"
+    elif started!=1 or done!=1:
+        status=f"本次扫描开始事件 {started} 条，结束事件 {done} 条。"
+    elif reason:
+        status=f"固件报告扫描异常结束，原因 {reason}。"
+    else:
+        status="收到结束事件，本机仍记录为中止。"
+    status+=f"记录到进入 {visits} 个信道、离开 {exits} 个信道，管理帧事件 {mgmt} 条。"
+    if unmatched:
+        status+=f"另有 {unmatched} 条事件的请求标识不匹配。"
+    return status
+
+
 def scan_detail(rows):
     """Describe one failed attempt using only records available in this frame."""
     samples=[]
@@ -250,10 +285,14 @@ def wifi_info(body):
         count=str(bss) if bss>=0 else "未知"
         app=BY_DRIVER.get(digest,app)
         info+=f"\n{app} {start}，{verdict}。阶段 {stage}，扫描 {scans} 次，热点 {count}，错误 {err}，Win32 {code}。"
-        if source==1 and state in (2,4) and not code:
+        if source==1 and state in (1,2,4) and not code:
             rows=body.splitlines()[4:-1]
-            for detail in (control_detail(rows),scan_detail(rows)):
-                if detail:info+="\n"+detail
+            end=scan_end(rows)
+            if end:
+                info+="\n"+end
+            elif state in (2,4):
+                for detail in (control_detail(rows),scan_detail(rows)):
+                    if detail:info+="\n"+detail
     return info
 
 P=c.POINTER
