@@ -328,7 +328,7 @@ Op13Home (VOID)
         return;
 #if OP13_RAM_PE == 1
       case OpRam:
-        Status = LaunchFvAppByGuid (&mPeRamAppGuid, L"WinPE RAM Q5+C8");
+        Status = LaunchFvAppByGuid (&mPeRamAppGuid, L"WinPE RAM Wi-Fi + USB-C");
         break;
 #endif
       case OpUsb:

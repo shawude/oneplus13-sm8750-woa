@@ -11,7 +11,7 @@
 extern "C" void *memset(void *s,int v,size_t n){auto p=(volatile BYTE*)s;while(n--)*p++=(BYTE)v;return s;}
 extern "C" void *memcpy(void *d,const void *s,size_t n){auto p=(volatile BYTE*)d;auto q=(const BYTE*)s;while(n--)*p++=*q++;return d;}
 static const WCHAR wifi[]=L"X:\\Op13Lab\\OP13-WiFi.exe";
-static const WCHAR usb[]=L"X:\\OP13-Link-C8\\C8.exe";
+static const WCHAR usb[]=L"X:\\OP13-Link-" USB_TAG L"\\" USB_TAG L".exe";
 static bool running(const WCHAR* name) {
     SC_HANDLE m=OpenSCManagerW(nullptr,nullptr,SC_MANAGER_CONNECT);
     if(!m)return false;
@@ -70,7 +70,7 @@ static bool finalResult(WifiSnapshot *copy=nullptr){
 }
 #ifdef OP13_RETURN_ON_FAILURE
 static bool receivedAck(){
-    HANDLE h=CreateFileW(L"X:\\OP13-Link-C8\\status.txt",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,
+    HANDLE h=CreateFileW(L"X:\\OP13-Link-" USB_TAG L"\\status.txt",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,
                        nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
     if(h==INVALID_HANDLE_VALUE)return false;
     static WCHAR data[65536];DWORD n=0;
@@ -94,7 +94,7 @@ static DWORD returnAfterTest(PROCESS_INFORMATION &link){
         if(WaitForSingleObject(link.hProcess,500)!=WAIT_TIMEOUT)return 0;
         if(!receivedAck())continue;
         // A bounded, local reboot only on a completed, failed scan. Close
-        // the C8 window to stay in PE. Never read commands from USB.
+        // the USB window to stay in PE. Never read commands from USB.
         HWND w=FindWindowW(L"Op13UsbLab",nullptr);DWORD pid=0;
         if(!w||!GetWindowThreadProcessId(w,&pid)||pid!=link.dwProcessId)return 0;
         SetWindowTextW(w,L"报告已确认。10 秒后回安卓。关掉这个窗口可取消。");
@@ -127,7 +127,7 @@ static DWORD bench(){
     if(!finalResult()||!running(L"Op13TouchLive"))return 7;
     if(!spawn(usb,USB_PIN,&pi))return 8;
     if(!advance(&pi,L"Op13UsbLab",L"切换到直连模式",180))return 9;
-    // Only offered after all C8 controller, dock, touch, pipe and UFX checks.
+    // Only offered after all controller, dock, touch, pipe and UFX checks.
     bool signaled=advance(&pi,L"Op13UsbLab",L"已连电脑",600);
     DWORD status=signaled?0:10;
 #ifdef OP13_RETURN_ON_FAILURE

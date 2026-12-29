@@ -5,14 +5,16 @@ import pefile
 import hashlib
 import build as b
 
-def smoke_files(out, original, wimlib, release, transfer):
+def smoke_files(out, original, wimlib, release, usb_tag, usb, usb_hash):
+    if usb_tag not in ("C8","C9") or hashlib.sha256(usb.read_bytes()).hexdigest()!=usb_hash:
+        raise ValueError("Unexpected USB application")
     sdk=b.SDK
     inc=sdk/"Include"/b.VER
     out=out.resolve()
     app=out/"WifiRun.exe"
-    (out/"run_pins.h").write_text(f'#define WIFI_PIN "{release.APP_HASH}"\n#define USB_PIN "{transfer.SHA}"\n',encoding="ascii")
+    (out/"run_pins.h").write_text(f'#define WIFI_PIN "{release.APP_HASH}"\n#define USB_PIN "{usb_hash}"\n#define USB_TAG L"{usb_tag}"\n',encoding="ascii")
     opts=[v for d in (out,b.VC,inc/"ucrt",inc/"shared",inc/"um") for v in ('-isystem',d)]
-    if release.TAG in ("Q6","Q7","Q8","Q9","Q10"):
+    if release.TAG in ("Q6","Q7","Q8","Q9","Q10","Q11","Q12"):
         opts+=["-DOP13_RETURN_ON_FAILURE"]
     sp.run([b.LLVM/"clang++.exe","--target=aarch64-pc-windows-msvc","-std=c++17","-O2",
             "-ffreestanding","-fno-builtin","-fno-stack-protector","-fno-rtti","-fno-exceptions",
@@ -34,8 +36,8 @@ def smoke_files(out, original, wimlib, release, transfer):
              r"\Op13Touch\StartOp13Touch.cmd":"e8ed185c8b544a3d340b4d2c71de5a3e6933bd24474de6d16ddea0fd3cbeb64b"}
     sp.run([wimlib,'extract',original,'1',*scripts.keys(),'--dest-dir=base','--no-acls','--no-attributes'],
            cwd=out,check=True,stdout=sp.PIPE)
-    cmds=[r"add WifiRun.exe \Op13Lab\WifiRun.exe",r"add USB-C8.exe \OP13-Link-C8\C8.exe"]
-    expected={r"\Op13Lab\WifiRun.exe":app,r"\OP13-Link-C8\C8.exe":transfer.PACKAGE}
+    cmds=[r"add WifiRun.exe \Op13Lab\WifiRun.exe",rf"add USB-{usb_tag}.exe \OP13-Link-{usb_tag}\{usb_tag}.exe"]
+    expected={r"\Op13Lab\WifiRun.exe":app,rf"\OP13-Link-{usb_tag}\{usb_tag}.exe":usb}
     for target,pin in scripts.items():
         f=out/Path(target).name
         data=(out/'base'/f.name).read_bytes()

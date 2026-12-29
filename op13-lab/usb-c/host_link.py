@@ -1,4 +1,4 @@
-"""Receive OP13 reports over WinUSB. Retain the complete C6-C8 sample series."""
+"""Receive OP13 reports over WinUSB. Retain the complete C6-C9 sample series."""
 import argparse
 import ctypes as c
 from ctypes import wintypes as w
@@ -28,6 +28,7 @@ Q3 = re.compile(rb"wifi_q3 source=([0-3]) state=([0-4]) win32=([0-9]{1,10}) stag
                 rb"scans=([0-9]{1,6}) bss=(-1|[0-9]{1,5}) err=(-?[0-9]{1,10})")
 C7 = re.compile(C6.pattern.replace(b"usb_c6 ",b"usb_c7 "))
 C8 = re.compile(C6.pattern.replace(b"usb_c6 ",b"usb_c8 "))
+C9 = re.compile(C6.pattern.replace(b"usb_c6 ",b"usb_c9 ") + rb" retry=([0-4])")
 Q4 = re.compile(Q3.pattern.replace(b"wifi_q3 ",b"wifi_q4 "))
 MAX_SAMPLES = 20
 REPORT_LEN = 4095
@@ -51,7 +52,7 @@ def _decode_frame(data):
     lines = content.splitlines()
     sample = None
     if lines and lines[0].startswith(b"usb_c"):
-        version = {b"usb_c6":C6,b"usb_c7":C7,b"usb_c8":C8}.get(lines[0].split(b" ",1)[0],C5)
+        version = {b"usb_c6":C6,b"usb_c7":C7,b"usb_c8":C8,b"usb_c9":C9}.get(lines[0].split(b" ",1)[0],C5)
         m = version.fullmatch(lines.pop(0))
         if not m or len(text) == REPORT_LEN:
             raise ValueError("Invalid USB sample header")
@@ -60,8 +61,8 @@ def _decode_frame(data):
                 (index == 0) != (echo == b"00000000")):
             raise ValueError("Invalid USB sample fields")
         sample = index, echo
-        if version in (C6,C7,C8) and lines and lines[0].startswith(b"wifi_q"):
-            q=(Q4 if version in (C7,C8) else Q3).fullmatch(lines.pop(0))
+        if version in (C6,C7,C8,C9) and lines and lines[0].startswith(b"wifi_q"):
+            q=(Q4 if version in (C7,C8,C9) else Q3).fullmatch(lines.pop(0))
             if not q: raise ValueError("Invalid Wi-Fi snapshot")
             _,state,code,stage,scans,bss,err=map(int,q.groups())
             if (code>0xffffffff or stage>32 or scans>100000 or bss>65535 or not -2**31<=err<2**31 or
@@ -122,12 +123,16 @@ def persist_series(frames, folder):
 
 def wifi_info(body):
     line=body.splitlines()[2]
-    m=C8.fullmatch(line) or C7.fullmatch(line) or C6.fullmatch(line)
+    m=C9.fullmatch(line) or C8.fullmatch(line) or C7.fullmatch(line) or C6.fullmatch(line)
     if not m:
         return ""
     digest=m[5].decode()
     status="服务运行中" if m[6]==b"1" else "未确认服务在运行"
     if digest=="unknown": name="未读到 Wi-Fi 驱动文件，可单独验证 USB"
+    elif digest=="4685cbfec81d614e9e2751bb32bad7a3907a9be006e9a8f432c7dac60d4221ef":
+        name="Q12 建好扫描接口再配置接收队列"
+    elif digest=="92afc1ce53cf2f1914e99ac6c28b6ea8613049dc673526ebba595a413422f283":
+        name="Q11 写指针表单独分配一页"
     elif digest=="898db7f916508dd0b756f6a66263d1d9b302047aec426284aecf7a225d97ba23":
         name="Q10 等待双频模式确认"
     elif digest=="5698b3130d785a13a5fc42dbdcdb7026acccaf1c76c9d0f6d6af35c0c0ec5639":
@@ -148,8 +153,11 @@ def wifi_info(body):
         name="旧包，不能计作新版实测"
     else: name="其他版本"
     info=f"X: 驱动文件 {digest[:8]}（{name}），{status}。"
+    if m.re is C9:
+        retry=("未触发","已释放","已重新请求","已停止","已重新生效")[int(m[7])]
+        info+=f" C9 会话重试{retry}。"
     for row in body.splitlines()[3:4]:
-        app="Q4" if line.startswith((b"usb_c7 ",b"usb_c8 ")) else "Q3"
+        app="Q4" if line.startswith((b"usb_c7 ",b"usb_c8 ",b"usb_c9 ")) else "Q3"
         q=(Q4 if app=="Q4" else Q3).fullmatch(row)
         if not q: break
         source,state,code,stage,scans,bss,err=map(int,q.groups())
@@ -162,6 +170,8 @@ def wifi_info(body):
         if digest=="4212330b8d0fe58d5fe4b2facbe2310ced6881ff2237b37603c4b2c0c680e486": app="Q8"
         if digest=="5698b3130d785a13a5fc42dbdcdb7026acccaf1c76c9d0f6d6af35c0c0ec5639": app="Q9"
         if digest=="898db7f916508dd0b756f6a66263d1d9b302047aec426284aecf7a225d97ba23": app="Q10"
+        if digest=="92afc1ce53cf2f1914e99ac6c28b6ea8613049dc673526ebba595a413422f283": app="Q11"
+        if digest=="4685cbfec81d614e9e2751bb32bad7a3907a9be006e9a8f432c7dac60d4221ef": app="Q12"
         info+=f"\n{app} {start}，{verdict}。阶段 {stage}，扫描 {scans} 次，热点 {count}，错误 {err}，Win32 {code}。"
     return info
 
@@ -273,7 +283,7 @@ class Link:
             body,sample=self._read_frame(handle,ep_in)
             try:
                 marker=body[len(HEADER):].split(b" ",1)[0]
-                keep=marker in (b"usb_c6",b"usb_c7",b"usb_c8")
+                keep=marker in (b"usb_c6",b"usb_c7",b"usb_c8",b"usb_c9")
                 if sample is not None:
                     version=marker[-2:].decode("ascii").upper()
                     frames=[body]
@@ -318,7 +328,7 @@ def listen(seconds,samples=2,include_uefi=False):
         firmware=uefi_link.Firmware()
         handled=None
         print("同时等 UEFI 和 WinPE。可先在高级工具里测 USB-C，也能直接进 02。",flush=True)
-    print(f"等待 OP13 USB-C 直连。C8/C7/C6/C5 校验 {samples} 帧，C1–C4 仅接收 1 帧。",flush=True)
+    print(f"等待 OP13 USB-C 直连。C9/C8/C7/C6/C5 校验 {samples} 帧，C1–C4 仅接收 1 帧。",flush=True)
     if previous: print("起始 USB 状态（不作为新连接）：",previous,flush=True)
     error=""
     while time.monotonic()<end:
@@ -393,7 +403,7 @@ if __name__=="__main__":
     p.add_argument("--test",action="store_true")
     p.add_argument("--wait",type=int,default=300)
     p.add_argument("--samples",type=int,default=2,choices=range(2,MAX_SAMPLES+1),
-                   help="C8/C7/C6/C5 报告总帧数，旧版固定为 1 帧")
+                   help="C9/C8/C7/C6/C5 报告总帧数，旧版固定为 1 帧")
     opt=p.parse_args()
     if not 1<=opt.wait<=7200: p.error("--wait 1..7200")
     try:

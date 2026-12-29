@@ -103,13 +103,24 @@ def main():
     parser.add_argument("--from-01", action="store_true", help="Start from the verified local PE 01 WIM")
     parser.add_argument("--aida64", action="store_true", help="Include local portable trial for the user's own device")
     parser.add_argument("--wifi-bench", action="store_true", help="Dedicated hands-free cable test in a new RAM PE copy")
+    parser.add_argument("--usb-retry",action="store_true",help="Use the C9 session retry in an isolated Wi-Fi bench only")
     opt = parser.parse_args()
+    if opt.usb_retry and not opt.wifi_bench:
+        parser.error("--usb-retry requires --wifi-bench")
     if opt.wifi_bench and (not opt.from_01 or not opt.name.startswith("pe-bench-")):
         parser.error("Use --from-01 --name pe-bench-<tag> for the isolated test")
     if not opt.name.replace("-", "").isalnum():
         parser.error("Invalid output name")
     release.verify_release()
-    check(transfer.digest(transfer.PACKAGE)==transfer.SHA,"USB-C app checksum mismatch")
+    usb=transfer.PACKAGE
+    usb_hash=transfer.SHA
+    usb_tag="C8"
+    if opt.usb_retry:
+        usb_tag="C9"
+        usb=HERE/"out"/usb_tag/"C9.exe"
+        usb_hash="03a49e0c7d046b8d5ea302bc85a91eaca742e825e4dabe50ce13811d89ca17cc"
+    usb_name=f"USB-{usb_tag}.exe"
+    check(transfer.digest(usb)==usb_hash,"USB-C app checksum mismatch")
     original=WIM
     if opt.from_01:
         check(not opt.aida64,"PE 01 already includes the existing AIDA64 files")
@@ -123,8 +134,8 @@ def main():
     staging = out / "working.img"
     print("Making a separate WIM...",flush=True)
     shutil.copyfile(original, dest)
-    shutil.copyfile(transfer.PACKAGE, out/"USB-C8.exe")
-    check(digest(out/"USB-C8.exe")==transfer.SHA,"USB-C staging mismatch")
+    shutil.copyfile(usb,out/usb_name)
+    check(digest(out/usb_name)==usb_hash,"USB-C staging mismatch")
     def cmd(name, content):
         (out/name).write_bytes(("@echo off\n"+content.strip()+"\n").replace("\n","\r\n").encode("ascii"))
     cmd("StartOp13Wifi.cmd",r'''
@@ -155,12 +166,12 @@ pause
         rf"add ..\{release.TAG}\arm64\OP13-WiFi.exe \Users\Default\Desktop\OP13-WiFi.exe",
         rf"add ..\{release.TAG}\arm64\OP13-WiFi.exe \Op13Lab\OP13-WiFi.exe",
         rf"add ..\{release.TAG}\arm64\101.bin \Op13Wifi\PianoWcn7860.sys",
-        r"add USB-C8.exe \Users\Default\Desktop\USB-C8.exe",
+        rf"add {usb_name} \Users\Default\Desktop\{usb_name}",
         r"add StartOp13Wifi.cmd \Op13Wifi\StartOp13Wifi.cmd",
         r"add OP13-USB.cmd \Users\Default\Desktop\OP13-USB.cmd",
     ]
     extract = {r"\Users\Default\Desktop\OP13-WiFi.exe": APP,
-               r"\Users\Default\Desktop\USB-C8.exe": transfer.PACKAGE,
+               rf"\Users\Default\Desktop\{usb_name}": usb,
                r"\Op13Wifi\StartOp13Wifi.cmd": out/"StartOp13Wifi.cmd",
                r"\Op13Wifi\PianoWcn7860.sys": APP.parent/"101.bin",
                r"\Users\Default\Desktop\OP13-USB.cmd":out/"OP13-USB.cmd"}
@@ -189,7 +200,7 @@ if errorlevel 1 (
 
     if opt.wifi_bench:
         from wifi_bench import smoke_files
-        additions,expected=smoke_files(out,original,WIMLIB,release,transfer)
+        additions,expected=smoke_files(out,original,WIMLIB,release,usb_tag,usb,usb_hash)
         commands.extend(additions)
         extract.update(expected)
     actions=("\r\n".join(commands)+"\r\n").encode("ascii")
@@ -205,7 +216,7 @@ if errorlevel 1 (
     run(WIMLIB,"extract","boot.wim","1",r"\Op13Lab\OP13-WiFi.exe","--dest-dir=internal",
         "--no-acls","--no-attributes")
     check(digest(out/"internal"/APP.name)==release.APP_HASH,"Internal app mismatch")
-    check(digest(verify/"USB-C8.exe")==transfer.SHA and digest(verify/APP.name)==release.APP_HASH and
+    check(digest(verify/usb_name)==usb_hash and digest(verify/APP.name)==release.APP_HASH and
           digest(verify/"PianoWcn7860.sys")==release.DRIVER_HASH,"Version mismatch")
     print("Updating a local image copy...",flush=True)
     shutil.copyfile(BASE,staging)

@@ -411,6 +411,15 @@ static bool nextRequest(DWORD n,DWORD &nonce){
     nonce=value;
     return true;
 }
+#ifdef OP13_SESSION_RETRY
+#include "SessionRetry.h"
+static SessionRetry retrySession;
+#define OP13_PROTOCOL "usb_c9"
+#define OP13_RETRY_TEST " retry=0"
+#else
+#define OP13_PROTOCOL "usb_c8"
+#define OP13_RETRY_TEST ""
+#endif
 static WifiSnapshot currentWifi;
 static char wifiSys[65];
 static bool wifiService;
@@ -418,8 +427,12 @@ struct SampleLine { const char *data; DWORD len; };
 static void packet(const char *s,DWORD round,DWORD echo,DWORD speed,DWORD events) {
     memset(tx,0,sizeof(tx));
     DWORD n=wsprintfA((char*)tx,"OP13-LINK/1\nDEVICE: OP13 WinPE ARM64\n"
-        "usb_c8 round=%u echo=%08X speed=%u events=%u sys=%s running=%u\n",round,echo,speed,events,
+        OP13_PROTOCOL " round=%u echo=%08X speed=%u events=%u sys=%s running=%u",round,echo,speed,events,
         wifiSys[0]?wifiSys:"unknown",(DWORD)wifiService);
+#ifdef OP13_SESSION_RETRY
+    n+=wsprintfA((char*)tx+n," retry=%u",retrySession.phase);
+#endif
+    tx[n++]='\n';
     if(snapshotValid(currentWifi)){
         const auto &q=currentWifi;
         n+=wsprintfA((char*)tx+n,"wifi_q4 source=%u state=%u win32=%u stage=%u scans=%u bss=%d err=%d\n",
@@ -474,6 +487,30 @@ static void packet(const char *s,DWORD round,DWORD echo,DWORD speed,DWORD events
 }
 static HANDLE stopEvent;
 #include "SessionClient.h"
+#ifdef OP13_SESSION_RETRY
+static void retryTick(HANDLE notice,DWORD state) {
+    ULONGLONG now=GetTickCount64();
+    bool pending=confirmed && runningFromRAM && sessionKey &&
+        WaitForSingleObject(stopEvent,0)==WAIT_TIMEOUT &&
+        WaitForSingleObject(notice,0)==WAIT_TIMEOUT;
+    unsigned action=retrySession.tick(now,state,pending);
+    if(action==RetryNone)return;
+    ULONGLONG stamp=0;
+    DWORD bytes=sizeof(stamp);
+    bool ok=isTargetPE() && serviceOK(L"Op13Session") &&
+        !RegGetValueW(sessionKey,nullptr,L"ConnectedAt",RRF_RT_REG_QWORD,nullptr,&stamp,&bytes) &&
+        bytes==sizeof(stamp) && stamp==(action==RetryRelease?retrySession.original:0) &&
+        sessionStatus()==state && WaitForSingleObject(stopEvent,0)==WAIT_TIMEOUT &&
+        WaitForSingleObject(notice,0)==WAIT_TIMEOUT &&
+        sessionTime(action==RetryRelease?0:retrySession.original);
+    retrySession.finish(action,now,ok);
+    logline(L"session retry",retrySession.phase);
+    if(ok && action==RetryRelease)
+        SetWindowTextW(foot,L"电脑还没复位，正在重试一次。先保持连接。");
+    if(ok && action==RetryRearm)
+        SetWindowTextW(foot,L"正在重新连接。若仍未识别，请拔插一次手机端的数据线。");
+}
+#endif
 static DWORD ioctl(HANDLE h,DWORD code,void *in,DWORD ins,void *out,DWORD outs,DWORD *size,DWORD timeout){
     OVERLAPPED o={};o.hEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     if(!o.hEvent) return GetLastError();
@@ -503,6 +540,9 @@ static DWORD ioctl(HANDLE h,DWORD code,void *in,DWORD ins,void *out,DWORD outs,D
             if(r==WAIT_TIMEOUT && wait<left){
                 DWORD v=sessionStatus();
                 if(v!=lastState){lastState=v;sessionHint(v);}
+#ifdef OP13_SESSION_RETRY
+                retryTick(o.hEvent,v);
+#endif
                 continue;
             }
             break;
@@ -602,6 +642,9 @@ static bool exchange(HANDLE h,USBFN_BUS_SPEED speed,DWORD events){
     return fail(L"U7N · 采样超出 20 次",ERROR_INVALID_DATA);
 }
 static bool listen(HANDLE h){
+#ifdef OP13_SESSION_RETRY
+    retrySession.begin(0);
+#endif
     DWORD got=0;
     if(!readPipes(h))return false;
     err=ioctl(h,IOCTL_GENERICUSBFN_ACTIVATE_USB_BUS,nullptr,0,nullptr,0,nullptr,12000);
@@ -625,6 +668,10 @@ static bool listen(HANDLE h){
         if(last<=UsbfnEventMinimum||last>=UsbfnEventMaximum)return fail(L"U5E · 无效总线事件",last);
         events|=1u<<(unsigned)last;
         logline(L"bus event",last);
+#ifdef OP13_SESSION_RETRY
+        // Retire the timer once any progress, disconnection or setup is seen.
+        if(last!=UsbfnEventAttach)retrySession.stop();
+#endif
         if(last==UsbfnEventBusTearDown)return fail(L"U5T · 总线已关闭",ERROR_DEVICE_NOT_CONNECTED);
         if(last==UsbfnEventDetach){speed=UsbfnBusSpeedMaximum;
             show(L"U5 · 已断开",L"手机收到断开通知，等待重新连接。",L"请保持手机和电脑直连。");continue;}
@@ -836,9 +883,9 @@ static DWORD selfTest(){
     if(sizeof(usbDescriptor)!=23||sizeof(osCompat)!=40||sizeof(osExt)!=146||
        !match(osCompat+18,(const BYTE*)"WINUSB",6))return 3;
     packet("[wifi] bss PRIVATE\r\n[wifi] stat stage=0 x=1\r\nhtt_probe 1_refill160: rc=0 cr=2 hp=56 tp=56\n[wifi] stat stage=5 scans=0\n[wifi] stat stage=6 more\n",0,0,2,134);
-    if(lstrcmpA((char*)tx,"OP13-LINK/1\nDEVICE: OP13 WinPE ARM64\nusb_c8 round=0 echo=00000000 speed=2 events=134 sys=unknown running=0\n[wifi] stat stage=6 more\nhtt_probe 1_refill160: rc=0 cr=2 hp=56 tp=56\nEND\n"))return 4;
+    if(lstrcmpA((char*)tx,"OP13-LINK/1\nDEVICE: OP13 WinPE ARM64\n" OP13_PROTOCOL " round=0 echo=00000000 speed=2 events=134 sys=unknown running=0" OP13_RETRY_TEST "\n[wifi] stat stage=6 more\nhtt_probe 1_refill160: rc=0 cr=2 hp=56 tp=56\nEND\n"))return 4;
     packet("[wifi] stat stage=",1,0xfe15,2,134);
-    if(lstrcmpA((char*)tx,"OP13-LINK/1\nDEVICE: OP13 WinPE ARM64\nusb_c8 round=1 echo=0000FE15 speed=2 events=134 sys=unknown running=0\nEND\n"))return 5;
+    if(lstrcmpA((char*)tx,"OP13-LINK/1\nDEVICE: OP13 WinPE ARM64\n" OP13_PROTOCOL " round=1 echo=0000FE15 speed=2 events=134 sys=unknown running=0" OP13_RETRY_TEST "\nEND\n"))return 5;
     memcpy(ack,response,sizeof(response));
     if(!goodAck(11)||goodAck(10)||goodAck(12))return 6;
     ack[0]='1'; if(goodAck(11))return 7;

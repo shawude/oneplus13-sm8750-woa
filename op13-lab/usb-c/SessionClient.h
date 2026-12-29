@@ -54,6 +54,9 @@ static bool armSession(){
     ULONGLONG now=GetTickCount64();
     if(!now||!sessionTime(now))return false;
     confirmed=true;
+#ifdef OP13_SESSION_RETRY
+    retrySession.begin(now);
+#endif
     logline(L"PC cable confirmed");
     return true;
 }
