@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed")
 
 
 def replace(text, old, new, count=1):
@@ -265,6 +265,63 @@ def ordered_worker(text):
   nw_sta_run(); wmi_stuck();""")
 
 
+def paired_rx(text, windowed=False):
+    # Keep the 4K ring but publish one 2K batch for the two 2K MAC rings.
+    # The small-pool path still uses all usable entries. Replenishment after
+    # startup is unchanged; no invented completions, duplicate slots or credits.
+    text = replace(text,
+        "int done = ath12k_dp_rx_bufs_replenish(ath12k_ab_to_dp(ab), rx_ring, &list, 0);",
+        """int initial = ab->id.device == 0x110e && rx_ring->bufs_max == 4096 ? 2048 : 0;
+	int done = ath12k_dp_rx_bufs_replenish(ath12k_ab_to_dp(ab), rx_ring, &list, initial);""")
+    if windowed:
+        # Q6 advanced past 169 but stopped after consuming 546 refill slots.
+        # Publish a smaller first window only. Keep all normal replenishment
+        # and each ring's capacity unchanged.
+        text = replace(text,"rx_ring->bufs_max == 4096 ? 2048 : 0;",
+                       "rx_ring->bufs_max == 4096 ? 256 : 0;")
+    return replace(text, "done < 1 || done + 1 != rx_ring->bufs_max",
+                   "done < 1 || (initial ? done != initial : done + 1 != rx_ring->bufs_max)")
+
+
+def paired_htt(text):
+    # Don't hold the setup sequence open for at least 20ms at every ring.
+    # Match the polled transport: advance as soon as the shared tail catches
+    # the head. Each wait is bounded. Sample only DMA memory in existing rings.
+    old = """	msleep(20);
+	u32 early = *tail;
+	for (int retry = 0; retry < 50 && *tail != head; ++retry)
+		msleep(10);"""
+    new = r'''	u32 early = before;
+	for (int retry = 0; retry < 250 && *tail != head; ++retry) {
+		msleep(1);
+		if (retry < 20)
+			early = *tail;
+	}
+	if (!sel && (ring == 161 || ring == 169 || ring == 193)) {
+		struct hal_srng *pool = &ab->hal.srng_list[160];
+		struct hal_srng *a = &ab->hal.srng_list[161];
+		struct hal_srng *b = &ab->hal.srng_list[169];
+		if (pool->initialized && a->initialized && b->initialized &&
+		    pool->ring_dir == HAL_SRNG_DIR_SRC && a->ring_dir == HAL_SRNG_DIR_SRC &&
+		    b->ring_dir == HAL_SRNG_DIR_SRC && pool->u.src_ring.tp_addr &&
+		    a->u.src_ring.tp_addr && b->u.src_ring.tp_addr) {
+			dma_rmb();
+			ath12k_info(ab, "rx_fill checkpoint=%u sent=%u consumed=%u mac0=%u mac1=%u\n",
+				ring, pool->u.src_ring.hp, READ_ONCE(*pool->u.src_ring.tp_addr),
+				READ_ONCE(*a->u.src_ring.tp_addr), READ_ONCE(*b->u.src_ring.tp_addr));
+		}
+	}'''
+    return replace(text, old, new)
+
+
+def paired_board(text):
+    # File I/O in the middle of LMAC setup perturbs timing. Continue buffering
+    # the same logs, and flush once after setup or immediately on a failure.
+    text = replace(text, "(s[0]=='h' && s[1]=='t' && s[2]=='t' && s[3]=='_') ||",
+                   "(s[0]=='h' && s[1]=='t' && s[2]=='t' && s[3]=='_' && s[4]=='s' && s[5]=='e') ||")
+    return text
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -288,22 +345,32 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+f.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    ordered = profile == "ordered"
+    windowed = profile == "windowed"
+    paired = windowed or profile == "paired"
+    ordered = paired or profile == "ordered"
     polling = ordered or profile == "polled"
     quiet = polling or profile == "quiet"
-    edit(root / "PianoWcn7860.cpp", lambda s: polled_board(trace_board(s, profile))
-         if polling else trace_board(s, profile))
+    def board(s):
+        traced = trace_board(s, profile)
+        if polling: traced = polled_board(traced)
+        return paired_board(traced) if paired else traced
+    edit(root / "PianoWcn7860.cpp", board)
     if ordered:
         edit(ath / "src" / "nw_mac80211.c", defer_station)
         edit(src / "core.c", ordered_core)
     edit(ath / "src" / "nw_wifi.c", lambda s: replace(ordered_worker(s) if ordered else s,
         'lx_log(3, "stuck: asking for the RAM dump: %d", mhi_force_rddm_mode(ath12k_pci_priv(ab)->mhi_ctrl));',
         'lx_log(3, "stuck: captured state; no forced RDDM");'))
-    edit(src / "dp_htt.c", lambda s: polled_htt(trace_htt(s, quiet)) if polling else trace_htt(s, quiet))
+    def htt(s):
+        traced = trace_htt(s, quiet)
+        if polling: traced = polled_htt(traced)
+        return paired_htt(traced) if paired else traced
+    edit(src / "dp_htt.c", htt)
     aligned = quiet or profile == "aligned"
     def rx(s):
         traced = trace_rx(align_rx(s, False) if aligned else s, quiet)
-        return polled_rx(traced) if polling else traced
+        if polling: traced = polled_rx(traced)
+        return paired_rx(traced, windowed) if paired else traced
     edit(src / "dp_rx.c", rx)
     if aligned:
         edit(src / "dp_mon.c", lambda s: align_rx(s, True))
