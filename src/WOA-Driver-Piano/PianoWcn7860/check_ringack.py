@@ -40,7 +40,10 @@ struct completion {int done;};
 #define test_bit(b,f) (*(f))
 struct ath12k_wmi_pdev { int n; };
 struct ath12k_wmi_base {struct ath12k_wmi_pdev wmi[1];};
-struct ath12k_base { struct {unsigned device;} id; struct ath12k_wmi_base wmi_ab; int dev_flags; };
+#define ATH12K_HTC_EP_2 2
+struct ath12k_base { struct {unsigned device;} id; struct ath12k_wmi_base wmi_ab; int dev_flags;
+    struct {struct {int tx_credits;} endpoint[3];} htc;
+};
 struct ath12k_dp {unsigned htt_tgt_ver_major, htt_tgt_ver_minor;};
 struct htt_srng_setup_cmd {u32 info0, info2;};
 struct sk_buff {u32 data[2];};
@@ -122,10 +125,29 @@ void entry(void){
     ExitProcess(0);
 }
 """
-def main():
+STEPS=r"""
+    mode=0;a.dev_flags=0;sends=0;releases=0;
+    op13_check_echo(&a,0);
+    CHECK(op13_path.tried==1&&op13_path.last==0&&op13_path.first_miss==-1);
+    op13_check_echo(&a,160);
+    CHECK(op13_path.tried==2&&op13_path.passed==2&&op13_path.last==160);
+    mode=1;
+    op13_check_echo(&a,161);
+    op13_check_echo(&a,169);
+    CHECK(op13_path.tried==3&&op13_path.passed==2&&op13_path.last==160);
+    CHECK(op13_path.first_miss==161&&op13_path.rc==-ETIMEDOUT&&sends==3);
+    mode=4;
+    op13_check_echo(&a,0);
+    CHECK(op13_path.tried==1&&!op13_path.passed&&op13_path.first_miss==0&&op13_path.rc==-ENOMEM);
+    CHECK(op13_setup_stats.requests==5&&op13_setup_stats.accepted==1&&op13_setup_stats.rejected==1);
+    op13_echo_summary(&a);
+    op13_setup_summary(&a);
+"""
+
+def trial(profile):
     with TemporaryDirectory() as tmp:
         d=Path(tmp)
-        stage(BASE,d,"ringack")
+        stage(BASE,d,profile)
         gen=d/"generated"
         def section(name,tag):
             s=(gen/name).read_text("utf8")
@@ -148,7 +170,19 @@ _Static_assert(HTT_SRNG_SETUP_CMD_INFO2_RESPONSE_REQUIRED == 0x80000, "HTT setup
                         "-isystem",ATH/"shim/libc","-isystem",run(cc,"-print-resource-dir")+"/include",
                         "-include","lx_pci.h","-DCONFIG_ATH12K_DEBUG","-w","-fsyntax-only",
                         *(x for inc in includes for x in ("-I",inc)),"wire.c"],cwd=d,check=True)
-        (d/"ack.c").write_bytes((MODEL+block+TEST).encode("ascii"))
+        more=""
+        test=TEST
+        if profile=="eachring":
+            more=r"""
+#define ENOMEM 12
+static struct ath12k_dp dp_for_log;
+#define ath12k_ab_to_dp(ab) (&dp_for_log)
+#undef ath12k_info
+#define ath12k_info(ab,s,...) ((void)sizeof((int[]){0,__VA_ARGS__}))
+"""
+            test=test.replace("    ExitProcess(0);",STEPS+"    ExitProcess(0);")
+            assert "op13_check_echo(ab, ring_id);" in src and "op13_check_echo(ab, 1000 + ring_id);" in src
+        (d/"ack.c").write_bytes((MODEL+more+block+test).encode("ascii"))
         subprocess.run([cc,"--target=x86_64-pc-windows-msvc","-std=c11","-ffreestanding",
                         "-O2","-Wall","-Werror","-c","ack.c","-o","ack.obj"],cwd=d,check=True)
         subprocess.run([LLVM/"lld-link.exe","/entry:entry","/nodefaultlib","/machine:x64","/subsystem:console",
@@ -156,7 +190,11 @@ _Static_assert(HTT_SRNG_SETUP_CMD_INFO2_RESPONSE_REQUIRED == 0x80000, "HTT setup
         code=subprocess.run([d/"ack.exe"],cwd=d,timeout=5).returncode
         if code:
             raise ValueError(f"Failed at ack.c line {code}")
-    print("PASS: native command values, HTT version/ACKs, late/mismatched events, WMI echo and ownership")
+    print("PASS:",profile,"native command values, HTT version/ACKs, late/mismatched events, WMI echo and ownership")
+
+def main():
+    trial("ringack")
+    trial("eachring")
 
 if __name__=="__main__":
     main()

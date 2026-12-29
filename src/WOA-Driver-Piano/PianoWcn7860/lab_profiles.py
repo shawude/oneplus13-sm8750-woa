@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring")
 
 
 def replace(text, old, new, count=1):
@@ -1019,6 +1019,108 @@ def ring_echo(text):
 	op13_check_echo(ab, ret ? 2 : 1);''')
 
 
+def trace_control_steps(text):
+    """Keep a bounded summary at the end of the USB history window."""
+    marker = "static struct op13_echo {"
+    text = replace(text,marker,r'''static struct op13_control_path {
+	int tried, passed, last, first_miss, rc;
+} op13_path;
+
+void op13_echo_summary(struct ath12k_base *ab)
+{
+	ath12k_info(ab, "rx_fill path tried=%d passed=%d last=%d miss=%d rc=%d\n",
+		    op13_path.tried, op13_path.passed, op13_path.last,
+		    op13_path.first_miss, op13_path.rc);
+}
+
+''' + marker)
+    text = replace(text,"""	if (!point)
+		op13_echo.enabled = 0;""",r'''	if (!point) {
+		op13_echo.enabled = 0;
+		op13_path = (struct op13_control_path){ .last = -1, .first_miss = -1 };
+	}
+	++op13_path.tried;''')
+    i = text.index('void op13_check_echo(')
+    j = text.index('\n}',i)
+    part = text[i:j]
+    part = replace(part,"\tif (!skb)\n\t\treturn;",r'''	if (!skb) {
+		op13_path.first_miss = point;
+		op13_path.rc = -ENOMEM;
+		op13_echo.enabled = 0;
+		return;
+	}''')
+    part = replace(part,"\top13_echo.enabled = !!got;",r'''	op13_echo.enabled = !!got;
+	if (got) {
+		++op13_path.passed;
+		op13_path.last = point;
+	} else {
+		op13_path.first_miss = point;
+		op13_path.rc = ret ? ret : -ETIMEDOUT;
+	}''')
+    return text[:i]+part+text[j:]
+
+
+def trace_setup_steps(text):
+    """Only retain reply metadata and the matching sequence number."""
+    marker = "static struct op13_htt_pending op13_reply;"
+    text = replace(text,marker,marker+r'''
+static struct op13_setup_stats {
+	unsigned requests, replies, accepted, rejected, size, pdev, ring, status;
+} op13_setup_stats;
+
+extern void op13_check_echo(struct ath12k_base *, int);
+void op13_setup_summary(struct ath12k_base *ab)
+{
+	struct op13_setup_stats *m = &op13_setup_stats;
+	struct ath12k_dp *dp = ath12k_ab_to_dp(ab);
+	ath12k_info(ab, "rx_fill setup_summary ver=%u.%u req=%u rx=%u ok=%u err=%u size=%u pdev=%u id=%u status=%u\n",
+		    dp->htt_tgt_ver_major, dp->htt_tgt_ver_minor, m->requests, m->replies,
+		    m->accepted, m->rejected, m->size, m->pdev, m->ring, m->status);
+}
+''')
+    marker = "\t\top13_on_setup(ab, skb->data, skb->len);"
+    text = replace(text,marker,r'''		/* Diagnostic only. Exact length, owner, and tag checks below
+		 * remain mandatory to complete an outstanding request. */
+		u32 word = le32_to_cpu(resp->version_msg.version);
+		op13_setup_stats.replies++;
+		op13_setup_stats.size = skb->len;
+		op13_setup_stats.pdev = (word >> 8) & 0xff;
+		op13_setup_stats.ring = (word >> 16) & 0xff;
+		op13_setup_stats.status = word >> 24;
+''' + marker)
+    text = replace(text,"\top13_reply.status = word >> 24;",r'''	op13_reply.status = word >> 24;
+	if (op13_reply.status)
+		op13_setup_stats.rejected++;
+	else
+		op13_setup_stats.accepted++;''')
+    text = replace(text,"\top13_reply.owner = ab;",r'''	op13_reply.owner = ab;
+	++op13_setup_stats.requests;''')
+    text = replace(text,"""		if (ring_id == HAL_SRNG_SW2RXDMA_BUF0 && !op13_reply.owner)
+			op13_reply.supported = 0;""",r'''		if (ring_id == HAL_SRNG_SW2RXDMA_BUF0 && !op13_reply.owner) {
+			op13_reply.supported = 0;
+			op13_setup_stats = (struct op13_setup_stats){};
+		}''')
+    text = replace(text, '\t\treturn extended ? op13_finish_setup(ab, ring_id, rc) : rc;',r'''		if (extended)
+			rc = op13_finish_setup(ab, ring_id, rc);
+		if (!rc)
+			op13_check_echo(ab, ring_id);
+		return rc;''')
+    return replace(text, '''	if (!ret && ab->id.device == 0x110e)
+		return op13_sample_htt(ab, dp->eid, ring_id, 1);''',r'''	if (!ret && ab->id.device == 0x110e) {
+		int rc = op13_sample_htt(ab, dp->eid, ring_id, 1);
+		if (!rc)
+			op13_check_echo(ab, 1000 + ring_id);
+		return rc;
+	}''')
+
+
+def summarize_setup(text):
+    return replace(text,"\top13_check_echo(ab, ret ? 2 : 1);",r'''	extern void op13_setup_summary(struct ath12k_base *);
+	extern void op13_echo_summary(struct ath12k_base *);
+	op13_setup_summary(ab);
+	op13_echo_summary(ab);''')
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -1042,7 +1144,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+f.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    ringack = profile == "ringack"
+    eachring = profile == "eachring"
+    ringack = eachring or profile == "ringack"
     ce2room = ringack or profile == "ce2room"
     pjzstock = ce2room or profile == "pjzstock"
     postlast = pjzstock or profile == "postlast"
@@ -1078,7 +1181,8 @@ def stage(root, out, profile):
             if modeack: result = mode_response(result)
             if scanfull: result = scan_events(result)
             if ce2room: result = scan_io(result)
-            return wmi_echo(result) if ringack else result
+            if ringack: result = wmi_echo(result)
+            return trace_control_steps(result) if eachring else result
         edit(src / "wmi.c", wmi)
     if ordered:
         edit(ath / "src" / "nw_mac80211.c", defer_station)
@@ -1094,7 +1198,8 @@ def stage(root, out, profile):
         if polling: traced = polled_htt(traced)
         if paired: traced = paired_htt(traced)
         if compact: traced = require_consumed(traced)
-        return setup_reply(traced) if ringack else traced
+        if ringack: traced = setup_reply(traced)
+        return trace_setup_steps(traced) if eachring else traced
     edit(src / "dp_htt.c", htt)
     aligned = quiet or profile == "aligned"
     def rx(s):
@@ -1105,7 +1210,8 @@ def stage(root, out, profile):
         if scanrings: traced = scan_rings(traced)
         if compact: traced = compact_rings(traced)
         if postlast: traced = publish_after_config(traced)
-        return ring_echo(traced) if ringack else traced
+        if ringack: traced = ring_echo(traced)
+        return summarize_setup(traced) if eachring else traced
     edit(src / "dp_rx.c", rx)
     if aligned:
         edit(src / "dp_mon.c", lambda s: align_rx(s, True))
