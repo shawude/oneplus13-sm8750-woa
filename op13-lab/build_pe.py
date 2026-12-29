@@ -33,6 +33,15 @@ def check(ok, message):
         raise ValueError(message)
 
 
+def verify_embedded_wim(image, expected):
+    """Independently re-read the finished FAT image without another 1 GiB file."""
+    with subprocess.Popen(["7z","e",str(image),r"sources\boot.wim","-so","-bsp0"],
+                          stdout=subprocess.PIPE, stdin=subprocess.DEVNULL) as proc:
+        actual=hashlib.file_digest(proc.stdout,"sha256").hexdigest()
+        check(proc.wait()==0,"7-Zip failed to read embedded WIM")
+    check(actual==expected,"WIM read-back mismatch")
+
+
 def replace_wim(target, updated, original=WIM):
     """Only accepts this kit's 4 KiB FAT32 layout and a contiguous last boot.wim."""
     check(target != BASE and target.stat().st_size == 1024**3, "Unexpected output file")
@@ -222,8 +231,8 @@ if errorlevel 1 (
     verify=out/"verify"
     verify.mkdir()
     run(WIMLIB,"extract","boot.wim","1",*extract.keys(),"--dest-dir=verify","--no-acls","--no-attributes")
-    for src,original in extract.items():
-        check(digest(verify/Path(src).name)==digest(original),f"Mismatch: {src}")
+    for src,source_file in extract.items():
+        check(digest(verify/Path(src).name)==digest(source_file),f"Mismatch: {src}")
     run(WIMLIB,"extract","boot.wim","1",r"\Op13Lab\OP13-WiFi.exe","--dest-dir=internal",
         "--no-acls","--no-attributes")
     check(digest(out/"internal"/APP.name)==release.APP_HASH,"Internal app mismatch")
@@ -233,11 +242,11 @@ if errorlevel 1 (
     shutil.copyfile(BASE,staging)
     replace_wim(staging,dest)
     run("7z","t","working.img")
-    run("7z","e","working.img",r"sources\boot.wim","-overify")
-    check(digest(verify/"boot.wim")==digest(dest),"WIM read-back mismatch")
+    wim_digest=digest(dest)
+    verify_embedded_wim(staging,wim_digest)
     checksum=digest(staging)
     staging.rename(selected)
-    (out/"SHA256SUMS.txt").write_text(f"{checksum}  {selected.name}\n{digest(dest)}  {dest.name}\n",encoding="ascii")
+    (out/"SHA256SUMS.txt").write_text(f"{checksum}  {selected.name}\n{wim_digest}  {dest.name}\n",encoding="ascii")
     print("Verified:",selected.name,checksum)
 
 if __name__=="__main__":
