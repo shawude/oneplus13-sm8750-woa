@@ -1,10 +1,17 @@
+"""Generate ACPI for dodge. Use --repo for an isolated Mu-Silicium build."""
+import argparse
 import os
+from pathlib import Path
 import struct
 
-REPO = r"D:\op13-woa\Mu-Silicium"
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parent / "Mu-Silicium")
+REPO = parser.parse_args().repo
 OUT_DIR = os.path.join(REPO, "Silicium-ACPI", "Platforms", "OnePlus", "dodge")
 KAILUA_DSDT = os.path.join(REPO, "Silicium-ACPI", "Silicon", "Qualcomm", "Kailua", "DSDT_Minimal.aml")
 
+if not os.path.isfile(KAILUA_DSDT):
+    parser.error("Missing Kailua template. Specify --repo <Mu-Silicium root>")
 os.makedirs(OUT_DIR, exist_ok=True)
 
 
@@ -47,10 +54,11 @@ def build_usb0_xhci_aml() -> bytes:
     # Method (_STA, 0, NotSerialized) { Return (0x0F) }
     sta = b"\x14\x09_STA\x00\xa4\x0a\x0f"
     # ResourceTemplate for _CRS:
-    #   Memory32Fixed (ReadWrite, 0x0A600000, 0x000FFFFF)
+    #   Memory32Fixed takes a byte count, not the inclusive last offset.
+    #   dodge /soc/ssusb@a600000 core_base covers 0x0A600000..0x0A6FFFFF.
     #   Interrupt (ResourceConsumer, Level, ActiveHigh, Shared) { 0x000000A5 }
     #   EndTag
-    mem32 = struct.pack("<BHBII", 0x86, 9, 0x01, 0x0A600000, 0x000FFFFF)
+    mem32 = struct.pack("<BHBII", 0x86, 9, 0x01, 0x0A600000, 0x00100000)
     irq_ext = struct.pack("<BHBB I", 0x89, 6, 0x09, 1, 0x000000A5)
     end_tag = b"\x79\x00"
     res_bytes = mem32 + irq_ext + end_tag
