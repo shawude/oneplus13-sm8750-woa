@@ -2,7 +2,7 @@
 
 [调试台](../README.md) · [真机测试记录](../V51.md) · [C1–C5 实验记录](HISTORY.md) · [构建与验证](../../BUILD.md)
 
-适用范围为国行一加 13（PJZ110）和项目的 Windows 11 ARM64 测试 PE。电脑运行接收端，手机运行 USB-C8 或 USB-C9。**一根能传数据的 USB 线就能回传报告，不需要扩展坞、U 盘或网线。**
+适用范围为国行一加 13（PJZ110）和项目的 Windows 11 ARM64 测试 PE。电脑运行接收端，手机运行 USB-C8、USB-C9 或 USB-C10。**一根能传数据的 USB 线就能回传报告，不需要扩展坞、U 盘或网线。**
 
 > 手机端驱动只供本项目的 PE 使用。`Op13Link.inf` 和 `Op13Session.inf` 匹配的控制器标识有通用性，请勿装到电脑或其他设备。电脑使用 Windows 自带的 WinUSB。
 
@@ -34,17 +34,17 @@
 
 | 看到的结果 | 能确认的事情 |
 | --- | --- |
-| 设备管理器出现 `OP13 Link C8` | Windows 已识别 WinUSB 接口。C9 在这台电脑上也出现过这个名称，请看本轮报告的首条 `usb_c8` 或 `usb_c9` 记录 |
+| 设备管理器出现 `OP13 Link C8` | Windows 已识别 WinUSB 接口。C9 在这台电脑上也出现过这个名称，请看本轮报告的首条 `usb_c8`、`usb_c9` 或 `usb_c10` 记录 |
 | 电脑核对两帧并写出最终 ACK | 电脑收到了手机的数据，也核对了第二帧带回的新随机值 |
 | 手机显示「双向通信已通过」 | 手机收到了最终 ACK，本轮双向收发完成 |
 | Wi-Fi 报告显示 `err=-11` 或 `err=-110` | Wi-Fi 测试失败。USB 可以成功传回一份失败报告 |
 
-电脑把每轮的 `.txt` 和 `.frames/` 写入 `op13-lab/out/usb-reports/`。C8 手机日志在 `X:\OP13-Link-C8\status.txt`，C9 在 `X:\OP13-Link-C9\status.txt`。`X:` 会随重启清空。排查时优先保留版本、状态码、事件掩码和时间，无须公开序列号、热点名称或地址。
+电脑把每轮的 `.txt` 和 `.frames/` 写入 `op13-lab/out/usb-reports/`。C8 手机日志在 `X:\OP13-Link-C8\status.txt`，C9、C10 分别在 `X:\OP13-Link-C9\status.txt`、`X:\OP13-Link-C10\status.txt`。`X:` 会随重启清空。排查时优先保留版本、状态码、事件掩码和时间，无须公开序列号、热点名称或地址。
 
 ## 端口重置失败怎么办
 
 - 手机显示「切换到直连模式」时，先完成手机端切换。仅插数据线不会启动手动版。
-- 手机显示「等待复位」，电脑当前报代码 43 时，若 C9 正在重试，先等它结束。仍未识别就拔插一次手机端的线。电脑上次留下的错误记录不能用来判断本轮。
+- 手机显示「等待复位」，电脑当前报代码 43 时，若 C9 或 C10 正在重试，先等它结束。仍未识别就拔插一次手机端的线。电脑上次留下的错误记录不能用来判断本轮。
 - 已超时且按钮显示「重试直连」时，先拔线，点重试，等出现「已连电脑」再插线确认。手机已进入结果页，电脑接收端却关了，可以重新开启接收，手机点「再次发送报告」。
 - 手机还没有提示接线就出现 `U1C` 或代码 39，先查控制器驱动和子设备。此时反复插拔线通常无法解决驱动加载失败。
 
@@ -71,10 +71,23 @@
 | C7 | 控制器未就绪。手机代码 39，状态 `C0000018` |
 | C8 | v50 RAM 真机完成两帧收发和最终确认，速率值 `3`。更换了驱动链接方式，检查节、导入和重定位 |
 | C9 | Q12、Q13、Q14 都回传了两帧，Q13 和 Q14 手机确认通过。加入一次会话重试，仍有需要重插线或手动切换的情况 |
+| C10 | Q20 回传两帧，电脑已回读并发出最终 ACK。`gate=2`，只采到 S1，未记录重新申请。不能据此判定已实现免拔插 |
+
+### C10 状态字段
+
+C10 沿用 C8 的过滤驱动。界面收到「已连电脑」确认后，最多用 3 秒等待服务和初始状态。这个等待不延长原来的总线超时。电脑端只显示诊断信息，不会操作系统的 USB 设备。
+
+| 字段 | 含义 |
+| --- | --- |
+| `gate` | 0 尚未确认，1 等驱动，2 已提交本机连接确认，3 服务未就绪，4 状态未就绪，5 状态不允许，6 原连接记录变化，7 写入未完成，8 已有总线事件 |
+| `seen`、`final` | 记录看过哪些状态和最后一次采样。S1 为空闲，S5 为等待控制器运行，S6 为会话信号已启用，S8 为已恢复。其他状态见 [SessionState.h](SessionState.h) |
+| `changes` | 0 未请求重连，1 仅请求释放，3 先后请求释放和重新申请。请求成功写入后仍要等实际总线复位 |
+
+### 传输边界
 
 - WinPE 实验设备使用 `1209:0001`。接收端还核对接口 GUID、接口类别和一对 Bulk 端点。发现多个候选时停止。UEFI 调试另用 `1209:0002`，见[高级工具](../README.md)。
 - 每帧 4095 字节，空余部分补零。C5 起默认两帧，可选 2–20 帧。电脑用 `OP13-NEXT/1` 请求下一帧，核对轮号、版本和随机回显，回读落盘文件后才发送 `OP13-ACK/1`。C6 起逐帧保存。随机回显用于核对收发顺序，不能认证设备身份。
 - 报告包含当前测试的数字快照、驱动哈希、运行状态和筛选后的诊断行。协议不提供 ADB、远程 CMD、任意文件传输或磁盘访问。
 - C9 复用 C8 的过滤驱动。在手机已确认直连、会话有效、尚未复位且原通知仍在等待时，程序才尝试释放并重新申请同一会话。它不重置电脑端口，不改变 VBUS 供电，沿用原有 120 秒时限。`retry` 的值为 `0` 未触发、`1` 已释放、`2` 已重新申请、`3` 已停止、`4` 已重新生效。`3` 单独不能说明停止原因，`4` 也不能代替最终 ACK。
 
-实现见 [Link.cpp](Link.cpp)、[SessionSignal.h](SessionSignal.h)、[SessionRetry.h](SessionRetry.h) 和 [host_link.py](host_link.py)。设备模式信号对照 [Linux dwc3-qcom](https://github.com/torvalds/linux/blob/master/drivers/usb/dwc3/dwc3-qcom.c) 和 [SM8750 同平台实现](https://github.com/devnotcc/nx789j-woa/blob/main/ui/usbc/nxucm.c#L102-L170)。[校验清单](../checksums/) 包括 C1 至 C9，可对照 [C8](../checksums/C8.txt) 和 [C9](../checksums/C9.txt) 核对本地包。
+实现见 [Link.cpp](Link.cpp)、[SessionSignal.h](SessionSignal.h)、[SessionRetry.h](SessionRetry.h) 和 [host_link.py](host_link.py)。设备模式信号对照 [Linux dwc3-qcom](https://github.com/torvalds/linux/blob/master/drivers/usb/dwc3/dwc3-qcom.c) 和 [SM8750 同平台实现](https://github.com/devnotcc/nx789j-woa/blob/main/ui/usbc/nxucm.c#L102-L170)。[校验清单](../checksums/) 包括 C1 至 C10，可对照 [C8](../checksums/C8.txt)、[C9](../checksums/C9.txt) 和 [C10](../checksums/C10.txt) 核对本地包。

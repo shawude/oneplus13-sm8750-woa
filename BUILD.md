@@ -7,7 +7,7 @@
 | 目标 | 需要的文件 |
 | --- | --- |
 | 核对独立 UEFI 镜像 | `images/` 下的镜像及同名 `.sha256` 文件 |
-| 在 Windows 电脑接收诊断数据 | Python 3.12 和 [host_link.py](op13-lab/usb-c/host_link.py)。手机需已运行对应 WinPE 测试程序 |
+| 在 Windows 电脑接收诊断数据 | Python 3.12、[host_link.py](op13-lab/usb-c/host_link.py) 和上级目录的 [wifi_catalog.py](op13-lab/wifi_catalog.py)。手机需已运行对应 WinPE 测试程序 |
 | 编译固件或驱动 | 完整上游源码、对应的子模块、项目变更文件和本地构建工具 |
 | 重建 RAM 联测版 | 还需要与测试机匹配的原始 PE、WIM、固件、驱动、签名材料和回放样本 |
 
@@ -38,7 +38,7 @@ $py = '.\venv\Scripts\python.exe'
 & $py -m pip install pefile Pillow
 ```
 
-固件需要 Mu-Silicium 的构建依赖、LLVM 和 ASL 编译器。驱动和联测程序使用 Visual Studio 的 C++ 工具链、Windows SDK、ARM64 WDK 10.0.26100.0 和 LLVM。`build_link.py` 默认从 `downloads/wdk-arm64/c` 读取 WDK，`build_pe.py` 从 `downloads/wimlib/wimlib-imagex.exe` 调用 wimlib。具体路径以各脚本开头的配置为准。
+固件需要 Mu-Silicium 的构建依赖、LLVM 和 ASL 编译器。驱动和联测程序使用 Visual Studio 的 C++ 工具链、Windows SDK、ARM64 WDK 10.0.26100.0 和 LLVM。`build_link.py` 默认从 `downloads/wdk-arm64/c` 读取 WDK，`build_pe.py` 从 `downloads/wimlib/wimlib-imagex.exe` 调用 wimlib。具体路径以各脚本开头的配置为准。单独运行接收脚本时也应保留 `op13-lab/` 的相对目录结构。
 
 | 设置 | 使用者 | 要求 |
 | --- | --- | --- |
@@ -75,11 +75,11 @@ $cert = $env:OP13_SIGN_SHA1
 ```
 
 1. 对照 [Q 版本表](op13-lab/V51.md) 选择配置。Q5 用 `ordered`，Q12 用 `scanrings`，Q13 用 `scanfull`，Q14 用 `compact`。驱动输出位于 `PianoWcn7860/out/<tag>/`。
-2. 核对签名、驱动哈希与构建清单。自己的签名会改变产物哈希。将已复核的本地驱动哈希更新到 `wifi_release.py` 对应条目，在当前 PowerShell 会话设置 `$env:OP13_WIFI_BENCH = 'Q14'`，再运行 `& $py .\op13-lab\build.py`。
+2. 核对签名、驱动哈希与构建清单。自己的签名会改变产物哈希。将已复核的本地驱动哈希更新到 `wifi_catalog.py` 对应条目，在当前 PowerShell 会话设置 `$env:OP13_WIFI_BENCH = 'Q14'`，再运行 `& $py .\op13-lab\build.py`。
 3. `build.py` 的 x64 自测使用 `lan-debug/reports/` 下的本地回放样本。ARM64 程序还依赖本机固件。缺少这些文件时，应先补齐本地输入。不要用空样本替代，也不要绕过文件校验。
-4. 复核应用内嵌驱动、资源、ARM64 导入与程序哈希。在本地清单同步应用哈希、接收端的驱动识别项和 C9 程序哈希。C8 包沿用 `transfer.py` 的配置。C9 用 `--usb-retry` 显式选择，未启用时仍打包 C8。
+4. 复核应用内嵌驱动、资源、ARM64 导入与程序哈希。在 `wifi_catalog.py` 填写复核后的应用哈希，电脑端按同一清单识别驱动。C8 包沿用 `transfer.py` 的配置。C9 用 `--usb-retry`，C10 用 `--usb-c10`，二者互斥且只在 `--wifi-bench` 下有效。在 `build_pe.py` 核对所选 USB 程序的哈希，未指定时仍打包 C8。
 
-Q16 `pjzstock` 对照 Q15 测试原机文件，Q17 继续使用这一组文件。`op13-lab/out/pjz110-local/peach/` 需要本机的 `bdwlan.elf` 和 `regdb.bin`，其余五个沿用 `lan-debug/peach/` 下与原机一致的文件。[输入清单](op13-lab/peach_inputs.py) 对七个文件逐一校验。文件缺失或摘要不同会停止构建，不会退回旧文件。不要跨机型套用板级配置。默认 Q5 和原有测试包沿用各自的输入。
+Q16 `pjzstock` 对照 Q15 测试原机文件，Q17 至 Q20 继续使用这一组文件。`op13-lab/out/pjz110-local/peach/` 需要本机的 `bdwlan.elf` 和 `regdb.bin`，其余五个沿用 `lan-debug/peach/` 下与原机一致的文件。[输入清单](op13-lab/peach_inputs.py) 对七个文件逐一校验。文件缺失或摘要不同会停止构建，不会退回旧文件。不要跨机型套用板级配置。默认 Q5 和原有测试包沿用各自的输入。
 
 [USB 构建脚本](op13-lab/usb-c/build_link.py) 会检查微软原版文件、过滤驱动、INF、CAT 和输入清单。`extract_usb.py` 可用本地完整 ARM64 ISO 与原始 PE 比对相关文件，`--copy-missing` 只补缺失项。不要混用不同版本的系统驱动。
 
@@ -91,6 +91,8 @@ Q16 `pjzstock` 对照 Q15 测试原机文件，Q17 继续使用这一组文件�
 $env:OP13_WIFI_BENCH = 'Q14'
 & $py .\op13-lab\build_pe.py --from-01 --wifi-bench --usb-retry --name pe-bench-q14
 ```
+
+示例复现 Q14 和 C9。测试 C10 时换用 `--usb-c10`。Q20 的驱动配置是 `supply`，目录名为 `q20-supply`，联测输出另选 `pe-bench-q20`。请在应用、PE 和差分三个阶段使用同一版本。
 
 确认上一步成功后再生成差分。`make_ram_delta.py` 的默认目标是 `pe-ram-05`。做其他版本时，显式传入本轮的源镜像和输出目录，避免引用上一次的文件。
 
@@ -119,6 +121,7 @@ Get-FileHash .\images\Mu-dodge-WOA-v51-uefi.img -Algorithm SHA256
 & $py .\op13-lab\test_advanced.py
 & $py .\op13-lab\test_wifi_bench.py
 & $py .\op13-lab\test_peach_inputs.py
+& $py .\op13-lab\test_wifi_catalog.py
 & $py .\op13-lab\test_lab.py -v
 & $py .\op13-lab\test_ram_delta.py
 & $py .\op13-lab\test_ram_gpt.py
