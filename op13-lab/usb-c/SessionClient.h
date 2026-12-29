@@ -45,6 +45,44 @@ static void connectionOffer(bool enable){
     if(!enable)ResetEvent(connectedEvent);
     PostMessageW(frame,connectionUi,enable,0);
 }
+#ifdef OP13_SESSION_GATE
+static bool canWaitForCable(HANDLE notice){
+    return WaitForSingleObject(stopEvent,0)==WAIT_TIMEOUT &&
+           WaitForSingleObject(notice,0)==WAIT_TIMEOUT;
+}
+static void gateProgress(HANDLE notice){
+    if(cableGate.phase!=GatePending)return;
+    DWORD state=sessionStatus();
+    bool waiting=canWaitForCable(notice);
+    if(cableGate.ready(GetTickCount64(),waiting,serviceOK(L"Op13Session"),state)){
+        ULONGLONG stamp=0;
+        DWORD bytes=sizeof(stamp);
+        bool fresh=runningFromRAM && sessionKey && isTargetPE() &&
+            !RegGetValueW(sessionKey,nullptr,L"ConnectedAt",RRF_RT_REG_QWORD,nullptr,&stamp,&bytes) &&
+            bytes==sizeof(stamp) && !stamp && sessionStatus()==state &&
+            canWaitForCable(notice);
+        bool stored=fresh && sessionTime(cableGate.requested);
+        cableGate.applied(fresh,stored);
+        if(stored){
+            confirmed=true;
+            retrySession.begin(cableGate.requested);
+            logline(L"PC cable confirmed");
+        }
+    }
+    if(cableGate.phase!=GatePending){
+        logline(L"connection gate",cableGate.phase);
+        if(!confirmed && waiting)
+            SetWindowTextW(foot,L"辅助信号未启用。若电脑未识别，请重插手机端数据线。");
+    }
+}
+static bool gateRequest(HANDLE notice){
+    if(confirmed||!offerConnection||!runningFromRAM||!sessionKey||!isTargetPE())return false;
+    connectionOffer(false);
+    if(!cableGate.confirm(GetTickCount64()))return false;
+    gateProgress(notice);
+    return true;
+}
+#else
 static bool armSession(){
     if(confirmed||!offerConnection||!runningFromRAM||!sessionKey||!isTargetPE())return false;
     connectionOffer(false);
@@ -60,6 +98,7 @@ static bool armSession(){
     logline(L"PC cable confirmed");
     return true;
 }
+#endif
 static void releaseSession(){
     connectionOffer(false);
     if(!confirmed || !sessionKey)return;

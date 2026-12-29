@@ -84,7 +84,8 @@ def prepare(folder,cert):
     require(sha(OUT/"usb-pe/usbxhci.inf")==HOST_INF_HASH,"Wrong PE recovery INF")
     paths=[UFX,inf,cat,session]
     header=[f'#define APP_TAG L"{folder.name}"',f'#define DEV_GUID L"{DEV_GUID}"',
-            "#define OP13_SESSION_RETRY 1" if folder.name=="C9" else "",
+            "#define OP13_SESSION_RETRY 1" if folder.name in ("C9","C10") else "",
+            "#define OP13_SESSION_GATE 1" if folder.name=="C10" else "",
             f'static const GUID deviceGuid={pack_id(DEV_GUID)};',
             'static const BYTE synHash[32]={'+array(bytes.fromhex(SYN_HASH))+'};',
             'static const BYTE hostInfHash[32]={'+array(bytes.fromhex(HOST_INF_HASH))+'};',

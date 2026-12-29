@@ -1,4 +1,4 @@
-"""Receive OP13 reports over WinUSB. Retain the complete C6-C9 sample series."""
+"""Receive OP13 reports over WinUSB. Retain the complete C6-C10 sample series."""
 import argparse
 import ctypes as c
 from ctypes import wintypes as w
@@ -11,6 +11,10 @@ import time
 from uuid import UUID
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0,str(ROOT))
+from wifi_catalog import BY_DRIVER, PROFILES
+
 OUT = ROOT / "out" / "usb-reports"
 PC_GUID = "{81084C64-041B-472D-9D85-834F35F8614D}"
 # Private testing VID/PID is NOT unique. Always require our custom GUID as well.
@@ -29,6 +33,9 @@ Q3 = re.compile(rb"wifi_q3 source=([0-3]) state=([0-4]) win32=([0-9]{1,10}) stag
 C7 = re.compile(C6.pattern.replace(b"usb_c6 ",b"usb_c7 "))
 C8 = re.compile(C6.pattern.replace(b"usb_c6 ",b"usb_c8 "))
 C9 = re.compile(C6.pattern.replace(b"usb_c6 ",b"usb_c9 ") + rb" retry=([0-4])")
+C10 = re.compile(C9.pattern.replace(b"usb_c9 ",b"usb_c10 ")+
+                 rb" gate=([0-8]) seen=(0|[1-9]\d{0,3}) final=([0-9]|1[0-2]) changes=([013])")
+VERSIONS = {b"usb_c6":C6,b"usb_c7":C7,b"usb_c8":C8,b"usb_c9":C9,b"usb_c10":C10}
 Q4 = re.compile(Q3.pattern.replace(b"wifi_q3 ",b"wifi_q4 "))
 MAX_SAMPLES = 20
 REPORT_LEN = 4095
@@ -52,7 +59,7 @@ def _decode_frame(data):
     lines = content.splitlines()
     sample = None
     if lines and lines[0].startswith(b"usb_c"):
-        version = {b"usb_c6":C6,b"usb_c7":C7,b"usb_c8":C8,b"usb_c9":C9}.get(lines[0].split(b" ",1)[0],C5)
+        version = VERSIONS.get(lines[0].split(b" ",1)[0],C5)
         m = version.fullmatch(lines.pop(0))
         if not m or len(text) == REPORT_LEN:
             raise ValueError("Invalid USB sample header")
@@ -60,9 +67,14 @@ def _decode_frame(data):
         if (index >= MAX_SAMPLES or speed > 255 or events > 0xffffffff or
                 (index == 0) != (echo == b"00000000")):
             raise ValueError("Invalid USB sample fields")
+        if version is C10:
+            gate,seen,final,changes=map(int,m.group(8,9,10,11))
+            if (seen & ~0x1ffe or (final and not seen & (1<<final)) or
+                    (changes and (gate!=2 or not seen & (1<<6)))):
+                raise ValueError("Inconsistent C10 session history")
         sample = index, echo
-        if version in (C6,C7,C8,C9) and lines and lines[0].startswith(b"wifi_q"):
-            q=(Q4 if version in (C7,C8,C9) else Q3).fullmatch(lines.pop(0))
+        if version in VERSIONS.values() and lines and lines[0].startswith(b"wifi_q"):
+            q=(Q3 if version is C6 else Q4).fullmatch(lines.pop(0))
             if not q: raise ValueError("Invalid Wi-Fi snapshot")
             _,state,code,stage,scans,bss,err=map(int,q.groups())
             if (code>0xffffffff or stage>32 or scans>100000 or bss>65535 or not -2**31<=err<2**31 or
@@ -165,42 +177,15 @@ def scan_detail(rows):
 
 def wifi_info(body):
     line=body.splitlines()[2]
-    m=C9.fullmatch(line) or C8.fullmatch(line) or C7.fullmatch(line) or C6.fullmatch(line)
+    m=next((x for rx in VERSIONS.values() if (x:=rx.fullmatch(line))),None)
     if not m:
         return ""
     digest=m[5].decode()
     status="服务运行中" if m[6]==b"1" else "未确认服务在运行"
     if digest=="unknown": name="未读到 Wi-Fi 驱动文件，可单独验证 USB"
-    elif digest=="0bf0cffc217a965f09ef2cd9ad4603d3d39ea1f93face4ac5ecce041e91ba278":
-        name="Q19 分段核对无线控制回复"
-    elif digest=="d4a654fabdb2ce51de1a5bd971814cbf708f2533980b66bb380357d82cb282aa":
-        name="Q18 逐队列确认与固件回显"
-    elif digest=="415ba4067d2fccb058723890b7cd5f5b4c408c468a40433ed562d7e44429833b":
-        name="Q17 核对控制回复长度和三条队列进度"
-    elif digest=="5b03b305984f6c7c575b256f483e426e4cd83fe104d93f1b15516f61be0bb70a":
-        name="Q16 本机原版板级配置和规则库"
-    elif digest=="40f898d1ec2ae767537fc2d23c6ab7ea735cc31695587f21aca7da9006149591":
-        name="Q15 接收配置完成后再投放缓冲区"
-    elif digest=="44b7786776f354777c1113dc1e120cb9bac9edf7b2962b8ff85e6520081a99bf":
-        name="Q14 缩小接收队列并检查命令消费"
-    elif digest=="430af5bf26ffc7fbcd9dc47dcd887549d6aec9d18a937ba21d087e9636a02576":
-        name="Q13 扫描事件与完整接收队列"
-    elif digest=="4685cbfec81d614e9e2751bb32bad7a3907a9be006e9a8f432c7dac60d4221ef":
-        name="Q12 建好扫描接口再配置接收队列"
-    elif digest=="92afc1ce53cf2f1914e99ac6c28b6ea8613049dc673526ebba595a413422f283":
-        name="Q11 写指针表单独分配一页"
-    elif digest=="898db7f916508dd0b756f6a66263d1d9b302047aec426284aecf7a225d97ba23":
-        name="Q10 等待双频模式确认"
-    elif digest=="5698b3130d785a13a5fc42dbdcdb7026acccaf1c76c9d0f6d6af35c0c0ec5639":
-        name="Q9 扫描前补充接收缓冲区"
-    elif digest=="4212330b8d0fe58d5fe4b2facbe2310ced6881ff2237b37603c4b2c0c680e486":
-        name="Q8 WMI 回复队列"
-    elif digest=="6faf2f9afd86059f5b9d1398f7767db7aa69f669343e51c4c20c9c62258aea5a":
-        name="Q7 首批 256 项"
-    elif digest=="0a89167a94662062bd340d48a11cfc857308bf3cf27c2dfb1df8969c8a9daff8":
-        name="Q6 分批补充接收缓冲区"
-    elif digest=="9e1340f2fa12dc0d02cc329f4d3e6964a7057413d6b30d39ec9ca7f328ed24bf":
-        name="Q5 顺序修复内核"
+    elif digest in BY_DRIVER:
+        tag=BY_DRIVER[digest]
+        name=f"{tag} {PROFILES[tag].label}"
     elif digest=="c2a809d9ca8560f112ad4ebd57bdf49e7bc67f2f0b4055afe4725812c3d68194":
         name="Q4 轮询版内核"
     elif digest=="ae289094f2eb82a099c96c2d7e5e8c693c446f94e6efa252ac32b64e6254a5ca":
@@ -209,32 +194,24 @@ def wifi_info(body):
         name="旧包，不能计作新版实测"
     else: name="其他版本"
     info=f"X: 驱动文件 {digest[:8]}（{name}），{status}。"
-    if m.re is C9:
+    if m.re in (C9,C10):
         retry=("未触发","已释放","已重新请求","已停止","已重新生效")[int(m[7])]
-        info+=f" C9 会话重试{retry}。"
+        info+=f" {'C10' if m.re is C10 else 'C9'} 会话重试{retry}。"
+    if m.re is C10:
+        gate,seen,final,changes=map(int,m.group(8,9,10,11))
+        why=("未等到按钮确认","等待驱动","确认已生效","过滤服务未就绪","驱动状态未就绪",
+             "状态不允许启用","连接记录已变化","写入未完成","总线事件已到达")[gate]
+        action={0:"未重新申请",1:"已发出释放请求",3:"已发出释放和重新申请请求"}[changes]
+        info+=f"\nC10 {why}，{action}，最后状态 S{final}，状态掩码 {seen:#x}。"
     for row in body.splitlines()[3:4]:
-        app="Q4" if line.startswith((b"usb_c7 ",b"usb_c8 ",b"usb_c9 ")) else "Q3"
+        app="Q3" if m.re is C6 else "Q4"
         q=(Q4 if app=="Q4" else Q3).fullmatch(row)
         if not q: break
         source,state,code,stage,scans,bss,err=map(int,q.groups())
         start=("未加载","本次已启动包内驱动","只读已有驱动","已释放文件，未启动")[source]
         verdict=("尚未结束","扫描完成","测试失败","记录不完整","扫描中止")[state]
         count=str(bss) if bss>=0 else "未知"
-        if digest=="9e1340f2fa12dc0d02cc329f4d3e6964a7057413d6b30d39ec9ca7f328ed24bf": app="Q5"
-        if digest=="0a89167a94662062bd340d48a11cfc857308bf3cf27c2dfb1df8969c8a9daff8": app="Q6"
-        if digest=="6faf2f9afd86059f5b9d1398f7767db7aa69f669343e51c4c20c9c62258aea5a": app="Q7"
-        if digest=="4212330b8d0fe58d5fe4b2facbe2310ced6881ff2237b37603c4b2c0c680e486": app="Q8"
-        if digest=="5698b3130d785a13a5fc42dbdcdb7026acccaf1c76c9d0f6d6af35c0c0ec5639": app="Q9"
-        if digest=="898db7f916508dd0b756f6a66263d1d9b302047aec426284aecf7a225d97ba23": app="Q10"
-        if digest=="92afc1ce53cf2f1914e99ac6c28b6ea8613049dc673526ebba595a413422f283": app="Q11"
-        if digest=="4685cbfec81d614e9e2751bb32bad7a3907a9be006e9a8f432c7dac60d4221ef": app="Q12"
-        if digest=="430af5bf26ffc7fbcd9dc47dcd887549d6aec9d18a937ba21d087e9636a02576": app="Q13"
-        if digest=="44b7786776f354777c1113dc1e120cb9bac9edf7b2962b8ff85e6520081a99bf": app="Q14"
-        if digest=="40f898d1ec2ae767537fc2d23c6ab7ea735cc31695587f21aca7da9006149591": app="Q15"
-        if digest=="5b03b305984f6c7c575b256f483e426e4cd83fe104d93f1b15516f61be0bb70a": app="Q16"
-        if digest=="415ba4067d2fccb058723890b7cd5f5b4c408c468a40433ed562d7e44429833b": app="Q17"
-        if digest=="d4a654fabdb2ce51de1a5bd971814cbf708f2533980b66bb380357d82cb282aa": app="Q18"
-        if digest=="0bf0cffc217a965f09ef2cd9ad4603d3d39ea1f93face4ac5ecce041e91ba278": app="Q19"
+        app=BY_DRIVER.get(digest,app)
         info+=f"\n{app} {start}，{verdict}。阶段 {stage}，扫描 {scans} 次，热点 {count}，错误 {err}，Win32 {code}。"
         if source==1 and state in (2,4) and not code:
             detail=scan_detail(body.splitlines()[4:-1])
@@ -349,9 +326,9 @@ class Link:
             body,sample=self._read_frame(handle,ep_in)
             try:
                 marker=body[len(HEADER):].split(b" ",1)[0]
-                keep=marker in (b"usb_c6",b"usb_c7",b"usb_c8",b"usb_c9")
+                keep=marker in VERSIONS
                 if sample is not None:
-                    version=marker[-2:].decode("ascii").upper()
+                    version=marker.removeprefix(b"usb_").decode("ascii").upper()
                     frames=[body]
                     if sample!=(0,b"00000000"):
                         raise ValueError(f"{version} 未从第 0 轮开始，已停止。")
@@ -394,7 +371,7 @@ def listen(seconds,samples=2,include_uefi=False):
         firmware=uefi_link.Firmware()
         handled=None
         print("同时等 UEFI 和 WinPE。可先在高级工具里测 USB-C，也能直接进 02。",flush=True)
-    print(f"等待 OP13 USB-C 直连。C9/C8/C7/C6/C5 校验 {samples} 帧，C1–C4 仅接收 1 帧。",flush=True)
+    print(f"等待 OP13 USB-C 直连。C5 至 C10 校验 {samples} 帧，C1–C4 仅接收 1 帧。",flush=True)
     if previous: print("起始 USB 状态（不作为新连接）：",previous,flush=True)
     error=""
     while time.monotonic()<end:
@@ -416,7 +393,7 @@ def listen(seconds,samples=2,include_uefi=False):
                 except (OSError,ValueError) as exc:
                     print(f"UEFI 握手未完成（{exc}）。等待重新连接或进入 WinPE。",flush=True)
                 else:
-                    print("UEFI 已通过。拔线回主菜单，选 02，先测 Wi-Fi，再运行 USB-C8。",flush=True)
+                    print("UEFI 握手已通过。若使用 RAM 版，可回主菜单选 02 继续测试。",flush=True)
         if len(devices)>1: raise ValueError("检测到多个同名测试接口，已停止。")
         if devices:
             try:
@@ -469,7 +446,7 @@ if __name__=="__main__":
     p.add_argument("--test",action="store_true")
     p.add_argument("--wait",type=int,default=300)
     p.add_argument("--samples",type=int,default=2,choices=range(2,MAX_SAMPLES+1),
-                   help="C9/C8/C7/C6/C5 报告总帧数，旧版固定为 1 帧")
+                   help="C5 至 C10 报告总帧数，旧版固定为 1 帧")
     opt=p.parse_args()
     if not 1<=opt.wait<=7200: p.error("--wait 1..7200")
     try:

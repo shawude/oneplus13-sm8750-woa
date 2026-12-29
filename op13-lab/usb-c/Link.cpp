@@ -115,7 +115,7 @@ static void show(const WCHAR *a,const WCHAR *b,const WCHAR *c){
 static bool fail(const WCHAR *what,DWORD code){
     WCHAR line[300];wsprintfW(line,L"%s　·　0x%08X",what,code);resultCode=code;
     show(L"本轮已停止",line,offeredRecovery?L"请拍下本屏。拔掉数据线后，可点「恢复扩展坞」。":
-         L"请拍下这一屏。若已停止识别扩展坞，可重新引导 v43。");return false;
+         L"请拍下这一屏。若外设失效，可重新启动原测试环境。");return false;
 }
 static bool writeVerified(const Payload& e,const WCHAR *path){
     const BYTE *data=resource(e);
@@ -414,8 +414,15 @@ static bool nextRequest(DWORD n,DWORD &nonce){
 #ifdef OP13_SESSION_RETRY
 #include "SessionRetry.h"
 static SessionRetry retrySession;
+#ifdef OP13_SESSION_GATE
+#include "SessionGate.h"
+static SessionGate cableGate;
+#define OP13_PROTOCOL "usb_c10"
+#define OP13_RETRY_TEST " retry=0 gate=0 seen=0 final=0 changes=0"
+#else
 #define OP13_PROTOCOL "usb_c9"
 #define OP13_RETRY_TEST " retry=0"
+#endif
 #else
 #define OP13_PROTOCOL "usb_c8"
 #define OP13_RETRY_TEST ""
@@ -431,6 +438,10 @@ static void packet(const char *s,DWORD round,DWORD echo,DWORD speed,DWORD events
         wifiSys[0]?wifiSys:"unknown",(DWORD)wifiService);
 #ifdef OP13_SESSION_RETRY
     n+=wsprintfA((char*)tx+n," retry=%u",retrySession.phase);
+#endif
+#ifdef OP13_SESSION_GATE
+    n+=wsprintfA((char*)tx+n," gate=%u seen=%u final=%u changes=%u",
+                 cableGate.phase,cableGate.seen,cableGate.latest,cableGate.changes);
 #endif
     tx[n++]='\n';
     if(snapshotValid(currentWifi)){
@@ -504,6 +515,9 @@ static void retryTick(HANDLE notice,DWORD state) {
         WaitForSingleObject(notice,0)==WAIT_TIMEOUT &&
         sessionTime(action==RetryRelease?0:retrySession.original);
     retrySession.finish(action,now,ok);
+#ifdef OP13_SESSION_GATE
+    if(ok)cableGate.changes|=1u<<(action==RetryRelease?0:1);
+#endif
     logline(L"session retry",retrySession.phase);
     if(ok && action==RetryRelease)
         SetWindowTextW(foot,L"电脑还没复位，正在重试一次。先保持连接。");
@@ -528,17 +542,33 @@ static DWORD ioctl(HANDLE h,DWORD code,void *in,DWORD ins,void *out,DWORD outs,D
             ULONGLONG now=GetTickCount64();
             DWORD left=now<end?(DWORD)(end-now):0;
             DWORD wait=bus&&confirmed&&left>300?300:left;
+#ifdef OP13_SESSION_GATE
+            if(bus && cableGate.phase==GatePending && left>100)wait=100;
+#endif
             r=WaitForMultipleObjects(bus&&offerConnection?3:2,events,FALSE,wait);
             if(r==WAIT_OBJECT_0+2){
                 if(!left){r=WAIT_TIMEOUT;break;}
+#ifdef OP13_SESSION_GATE
+                if(!gateRequest(o.hEvent)){
+#else
                 if(!armSession()){
+#endif
                     logline(L"signal not armed",sessionStatus());
                     SetWindowTextW(foot,L"未启用辅助信号，仍在等电脑复位。");
                 }
                 continue;
             }
             if(r==WAIT_TIMEOUT && wait<left){
+#ifdef OP13_SESSION_GATE
+                if(bus && cableGate.phase==GatePending){
+                    gateProgress(o.hEvent);
+                    if(!confirmed)continue;
+                }
+#endif
                 DWORD v=sessionStatus();
+#ifdef OP13_SESSION_GATE
+                cableGate.observe(v);
+#endif
                 if(v!=lastState){lastState=v;sessionHint(v);}
 #ifdef OP13_SESSION_RETRY
                 retryTick(o.hEvent,v);
@@ -634,7 +664,7 @@ static bool exchange(HANDLE h,USBFN_BUS_SPEED speed,DWORD events){
         if(round && goodAck(got)){
             WCHAR line[128];
             wsprintfW(line,L"已回传 %u 次采样，收到电脑最终确认。",round+1);
-            show(L"USB-C 双向通信已通过",line,L"已收到电脑确认，请先拔线，再恢复扩展坞。");
+            show(L"USB-C 双向通信已通过",line,L"报告已送达，可以关闭窗口。\r\n需要接回键鼠时，先拔线，再点「恢复扩展坞」。");
             return true;
         }
         if(!nextRequest(got,echo))return fail(L"U7A · 回复不符，请用新版调试台，字节数",got);
@@ -644,6 +674,9 @@ static bool exchange(HANDLE h,USBFN_BUS_SPEED speed,DWORD events){
 static bool listen(HANDLE h){
 #ifdef OP13_SESSION_RETRY
     retrySession.begin(0);
+#endif
+#ifdef OP13_SESSION_GATE
+    cableGate.begin();
 #endif
     DWORD got=0;
     if(!readPipes(h))return false;
@@ -671,6 +704,9 @@ static bool listen(HANDLE h){
 #ifdef OP13_SESSION_RETRY
         // Retire the timer once any progress, disconnection or setup is seen.
         if(last!=UsbfnEventAttach)retrySession.stop();
+#ifdef OP13_SESSION_GATE
+        if(last!=UsbfnEventAttach)cableGate.stop();
+#endif
 #endif
         if(last==UsbfnEventBusTearDown)return fail(L"U5T · 总线已关闭",ERROR_DEVICE_NOT_CONNECTED);
         if(last==UsbfnEventDetach){speed=UsbfnBusSpeedMaximum;
@@ -739,7 +775,7 @@ static bool tryLink(){
         }
     }
     if(switching){
-        show(L"正在准备设备模式",L"核对微软驱动、测试包和触控状态。",L"目前先不要插数据线或扩展坞。");
+        show(L"正在准备设备模式",L"核对微软驱动、测试包和触控状态。",L"请等接线提示。电脑已直连时先保持连接。");
         if (!fileOK(L"X:\\Windows\\System32\\drivers\\ufxsynopsys.sys",synHash))
             return fail(L"P1 · PE 驱动版本不同",ERROR_CRC);
         for(const auto &p:payloads) if(!resource(p))return fail(L"P1 · 程序完整性",ERROR_CRC);
@@ -779,7 +815,7 @@ static bool tryLink(){
         if(reboot)return fail(L"P7 · 系统要求重启，未执行",ERROR_SUCCESS_REBOOT_REQUIRED);
     }else startUfxTrace();
     offeredRecovery=true;
-    show(L"等待设备端接口",L"检查 DWC3 控制器及 USBFN 子设备。",L"先不要插数据线，等出现直连提示。");
+    show(L"等待设备端接口",L"检查 DWC3 控制器及 USBFN 子设备。",L"电脑已直连时先保持连接，等界面提示。");
     DWORD finalStatus=0; ULONG lastProblem=0;
     LinkPnp pn={}; ULONG previous=0,steady=0;
     CONFIGRET interfaceQuery=CR_SUCCESS;
@@ -856,8 +892,8 @@ static bool tryLink(){
     stopUfxTrace();
     if(!ok){
         WCHAR info[144];
-        wsprintfW(info,L"S%u   %s\r\n%s",finalSignal,ufxSummary(),canRetry?L"拔线后可重试直连，或恢复扩展坞。":
-            L"请先拔线，点「恢复扩展坞」，再重新切换。");
+        wsprintfW(info,L"S%u   %s\r\n%s",finalSignal,ufxSummary(),canRetry?L"拔掉数据线后点「重试直连」，等提示再接线。":
+            L"请先拔线，点「恢复扩展坞」重置主机模式，再试。");
         SetWindowTextW(foot,info);
     }
     return ok;
@@ -934,7 +970,7 @@ static HWND label(const WCHAR *text,int y,int h,HFONT font){
     SendMessageW(item,WM_SETFONT,(WPARAM)font,TRUE);return item;
 }
 static constexpr UINT readyRetry=WM_APP+4,restored=WM_APP+5;
-static bool inRecovery=false;
+static bool inRecovery=false,pressedConnection=false;
 static bool restoreHost(){
     WCHAR svc[64]={};ULONG problem=0;
     if(!runningFromRAM||!isTargetPE()||!offeredRecovery)return fail(L"R0 · 环境不符",ERROR_BAD_ENVIRONMENT);
@@ -999,14 +1035,16 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
         allowConfirmation=wp&&active&&!inRecovery;
         if(active&&!inRecovery){
             EnableWindow(button,allowConfirmation);
-            SetWindowTextW(button,allowConfirmation?L"已连电脑":L"正在检测");
+            if(allowConfirmation)SetWindowTextW(button,L"已连电脑");
+            else if(!pressedConnection)SetWindowTextW(button,L"正在检测");
         }
         return 0;
     case WM_COMMAND:
         if(LOWORD(wp)==1&&active&&allowConfirmation&&!inRecovery){
             allowConfirmation=false;EnableWindow(button,FALSE);
+            pressedConnection=true;
             SetWindowTextW(button,L"等待复位");
-            SetWindowTextW(body,L"保持手机和电脑直连，等待电脑识别。\r\n如果超时，请拍下结果。");
+            SetWindowTextW(body,L"保持手机和电脑直连。\r\n若电脑报端口重置失败，请等重试结束后重插线。");
             SetEvent(connectedEvent);
             return 0;
         }
@@ -1024,6 +1062,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
         }
         if(LOWORD(wp)==1 && !active){
             if(ended){DestroyWindow(w);return 0;}
+            pressedConnection=false;
             active=true;EnableWindow(button,FALSE);EnableWindow(recover,FALSE);EnableWindow(exportBtn,FALSE);SetWindowTextW(button,L"正在检测");
             ResetEvent(stopEvent);
             HANDLE thread=CreateThread(nullptr,0,worker,nullptr,0,nullptr);
@@ -1077,9 +1116,9 @@ static int gui(){
     frame=CreateWindowExW(0,c.lpszClassName,title,style,(sw-w)/2,(sh-h)/2,w,h,nullptr,nullptr,app,nullptr);
     if(!frame)return 2;
     badge=label(L"ONEPLUS 13   /   " APP_TAG L"    ·    仅本次 WinPE    ·    X: 内存盘",22,31,smallFont);
-    phase=label(L"已复制到内存盘",61,49,largeFont);
-    body=label(L"1  先弹出 U 盘，拔掉整个扩展坞。\r\n2  暂时不要接电脑。确认触屏正常，再点切换。\r\n3  等出现直连提示，再接数据线。",121,102,bodyFont);
-    foot=label(L"切换会停用扩展坞，可能蓝屏。请先保存工作。\r\n仅发送测试报告。重新引导 v43 可恢复 USB 主机模式。",228,59,smallFont);
+    phase=label(L"准备向电脑发送报告",61,49,largeFont);
+    body=label(L"确认触屏可用，点「切换到直连模式」。\r\n只用数据线时，无需扩展坞。\r\n已接外设时，先弹出 U 盘，再拔掉扩展坞。",121,102,bodyFont);
+    foot=label(L"切换后 USB 键鼠会暂时失效。请先保存工作。\r\n实验驱动可能导致蓝屏。本次仅发送诊断报告。",228,59,smallFont);
     button=CreateWindowExW(0,L"BUTTON",L"切换到直连模式",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_DEFPUSHBUTTON,
                          px(32),px(297),px(374),px(56),frame,(HMENU)1,app,nullptr);
     SendMessageW(button,WM_SETFONT,(WPARAM)bodyFont,TRUE);
@@ -1104,7 +1143,7 @@ extern "C" __declspec(noreturn) void entry(){
         ExitProcess(1);
     }
     int state=stage();
-    if(state<0){MessageBoxW(nullptr,L"X0 · 内存盘复制或校验失败，请保留扩展坞。",title,MB_ICONWARNING);ExitProcess(2);}
+    if(state<0){MessageBoxW(nullptr,L"X0 · 内存盘复制或校验失败。尚未切换 USB 模式。",title,MB_ICONWARNING);ExitProcess(2);}
     if(!state)ExitProcess(0);
     HANDLE guard=CreateMutexW(nullptr,FALSE,L"Local\\Op13UsbLab-Run");
     if(!guard||GetLastError()==ERROR_ALREADY_EXISTS){
