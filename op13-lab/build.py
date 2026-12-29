@@ -53,6 +53,8 @@ def build(arch, source, tag=""):
     triple = "aarch64" if arch == "arm64" else "x86_64"
     opts = ["-DOP13_TEST"] if arch == "x64" else []
     netlibs=[]
+    if tag==rel.TAG and rel.PROFILE.rescan:
+        opts+=["-DOP13_RESCAN=1"]
     if tag==rel.TAG and rel.PROFILE.station:
         from station_package import write_header
         write_header(out)

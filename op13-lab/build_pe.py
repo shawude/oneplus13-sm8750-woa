@@ -222,6 +222,12 @@ if errorlevel 1 (
             p.check_returncode()
         return p.stdout
 
+    if release.PROFILE.rescan:
+        check(opt.wifi_bench and opt.usb_c11 and opt.from_01, "Use the matching touch + Wi-Fi bench")
+        from pe_touch import stage as stage_touch
+        changes,touch_expected=stage_touch(out,original,WIMLIB)
+        commands.extend(changes)
+        extract.update(touch_expected)
     if release.PROFILE.station:
         check(opt.wifi_bench and opt.usb_c11 and opt.from_01, "Station is limited to the private PE 01 bench")
         from station_package import stage as stage_network

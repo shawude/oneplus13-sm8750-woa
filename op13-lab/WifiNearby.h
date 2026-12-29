@@ -119,6 +119,9 @@ static HWND control(bool button,int id,const WCHAR *name,int x,int y,int w,int h
 static void render();
 #include "WifiStation.h"
 #endif
+#ifdef OP13_RESCAN
+#include "WifiRescan.h"
+#endif
 static bool create() {
     view=control(true,20,L"查看热点",32,270,262,54,fontBody);
     heading=control(false,0,L"附近的 Wi-Fi",32,12,260,46,fontTitle);
@@ -136,9 +139,17 @@ static bool create() {
 #endif
         if(!names[i]||!bands[i]||!signals[i])return false;
     }
+#ifdef OP13_RESCAN
+    prev=control(true,3,L"上一页",32,270,111,54,fontBody);
+    next=control(true,4,L"下一页",155,270,111,54,fontBody);
+    back=control(true,5,L"返回结果",438,270,142,54,fontBody);
+    Refresh::button=control(true,21,L"重新扫描",216,270,172,54,fontBody);
+    if(!Refresh::button)return false;
+#else
     prev=control(true,3,L"上一页",32,270,157,54,fontBody);
     next=control(true,4,L"下一页",201,270,157,54,fontBody);
     back=control(true,5,L"返回结果",370,270,210,54,fontBody);
+#endif
 #ifdef OP13_STATION
     if(!Join::create())return false;
 #endif
@@ -176,8 +187,15 @@ static void render() {
     if(!IsWindowEnabled(GetFocus()))SetFocus(back);
 }
 static void offer() {
+#ifdef OP13_RESCAN
+    if(!complete || !scanSucceeded() || count.count<0 || !create())return;
+    MoveWindow(view,px(32),px(270),px(172),px(54),TRUE);
+    MoveWindow(action,px(400),px(270),px(180),px(54),TRUE);
+    Refresh::controls();
+#else
     if(!complete || !scanSucceeded() || count.count<=0 || !create())return;
     MoveWindow(action,px(306),px(270),px(274),px(54),TRUE);
+#endif
     ShowWindow(view,SW_SHOW);
 }
 static void toggle(bool visible) {
@@ -203,9 +221,16 @@ static void toggle(bool visible) {
         clear();
         SetFocus(view);
     }
+#ifdef OP13_RESCAN
+    Refresh::controls();
+#endif
 }
 static bool command(WORD id) {
     if(!complete||!view)return false;
+#ifdef OP13_RESCAN
+    if(Refresh::busy)return true;
+    if(id==21){Refresh::start();return true;}
+#endif
     if(!open){
         if(id!=20||!IsWindowVisible(view))return false;
         toggle(true);return true;

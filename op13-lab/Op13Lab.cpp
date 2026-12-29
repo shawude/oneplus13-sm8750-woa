@@ -525,7 +525,13 @@ static LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         if(wp==Nearby::Join::timer){Nearby::Join::tick();return 0;}
         break;
 #endif
+#ifdef OP13_RESCAN
+    case Nearby::Refresh::finished: Nearby::Refresh::completeScan((DWORD)wp);return 0;
+#endif
     case WM_CLOSE:
+#ifdef OP13_RESCAN
+        if(Nearby::Refresh::busy)return 0;
+#endif
 #ifdef OP13_STATION
         if(Nearby::Join::mode!=Nearby::Join::Closed){Nearby::Join::command(40);return 0;}
 #endif
@@ -591,6 +597,19 @@ static LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     // Exercise the real controls with the parent hidden, no radio or saved names.
     SendMessageW(frame,doneMessage,0,0);
     if(!Nearby::view || !Nearby::back || !Nearby::names[3])return 31;
+#ifdef OP13_RESCAN
+    if(!Nearby::Refresh::button)return 61;
+    PianoWcnStatus test={};
+    test.state=1;test.stage=6;test.scans=1;
+    if(Nearby::Refresh::classify(test,1)!=0)return 62;
+    test.scans=2;if(Nearby::Refresh::classify(test,1)!=1)return 63;
+    test.last_err=-125;if(Nearby::Refresh::classify(test,1)!=-1)return 64;
+    test.last_err=0;test.scans=3;if(Nearby::Refresh::classify(test,1)!=-1)return 65;
+    if(Nearby::Refresh::run()!=ERROR_BAD_ENVIRONMENT)return 66;
+    Nearby::Refresh::busy=true;
+    Nearby::Refresh::completeScan(ERROR_BUSY);
+    if(Nearby::Refresh::busy||!IsWindowEnabled(Nearby::Refresh::button))return 67;
+#endif
     Nearby::toggle(true);
     if(!Nearby::open || Nearby::used!=9 || Nearby::pageCount()!=3 ||
        Nearby::items[0].dbm!=-71 || IsWindowEnabled(Nearby::prev))return 32;

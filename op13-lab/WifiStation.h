@@ -195,6 +195,9 @@ static void connect(){
 }
 static void showGroup(bool enter){
     HWND list[]={heading,counter,prev,next,back};
+#ifdef OP13_RESCAN
+    ShowWindow(GetDlgItem(frame,21),enter?SW_HIDE:SW_SHOW);
+#endif
     HWND form[]={network,explain,passLabel,secret,keyButton,note,cancel,submit};
     for(HWND h:list)ShowWindow(h,enter?SW_HIDE:SW_SHOW);
     if(enter){

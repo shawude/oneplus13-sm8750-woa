@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5", "fwreturn", "dualrx", "primary", "plainrx", "twopool", "singlemac", "nearby", "station")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5", "fwreturn", "dualrx", "primary", "plainrx", "twopool", "singlemac", "nearby", "station", "rescan")
 
 
 def replace(text, old, new, count=1):
@@ -1883,6 +1883,128 @@ void nw_wifi_disconnect(void) {
     return text
 
 
+def refresh_station(text):
+    """Publish only a completed scan. A failure never replaces the previous list."""
+    start=text.index("static void note_bss(")
+    end=text.index("int nw_wifi_bss_count(",start)
+    original=text[start:end]
+    note=replace(original,"  lock();\n  int at",r'''  lock();
+  if (!g_scan_running) {
+    if (C.state >= NW_STA_AUTH && !memcmp(b.bssid, C.ap.bssid, 6)) C.ap.signal=b.signal;
+    unlock();
+    return;
+  }
+  int at''')
+    note=replace(note,"g_bss[at] = b; nw_wifi_stats.bss_seen = g_nbss;","g_bss[at] = b;")
+    note=note.replace("g_bss","op13_fresh").replace("g_nbss","op13_nfresh")
+    text=text[:start]+r'''static struct bss op13_fresh[MAX_BSS];
+static int op13_nfresh,op13_scan_queued;
+
+static void op13_begin_scan(void) {
+  lock();
+  op13_nfresh=0;
+  g_scan_running=1;
+  op13_scan_queued=0;
+  C.state=NW_STA_SCANNING;
+  nw_wifi_stats.last_err=0;
+  nw_wifi_stats.stage=5;
+  unlock();
+}
+
+static void op13_end_scan(int error,int completed) {
+  lock();
+  if (!error && completed) {
+    memcpy(g_bss,op13_fresh,sizeof(*g_bss)*op13_nfresh);
+    if (op13_nfresh<g_nbss)
+      op13_forget(&g_bss[op13_nfresh],sizeof(*g_bss)*(g_nbss-op13_nfresh));
+    g_nbss=op13_nfresh;
+    nw_wifi_stats.bss_seen=g_nbss;
+  }
+  op13_forget(op13_fresh,sizeof(*op13_fresh)*op13_nfresh);
+  op13_nfresh=0;
+  g_scan_running=op13_scan_queued=0;
+  if (C.state==NW_STA_SCANNING) C.state=NW_STA_IDLE;
+  nw_wifi_stats.last_err=error;
+  if (completed)nw_wifi_stats.scans++;
+  nw_wifi_stats.stage=completed?6:5;
+  unlock();
+}
+
+'''+note+text[end:]
+    text=replace(text,"  g_scan_running = 1; nw_wifi_stats.stage = 5;","  op13_begin_scan();")
+    text=replace(text,"struct cfg80211_ssid), 1); if (!rq) return;",
+        "struct cfg80211_ssid), 1); if (!rq) { op13_end_scan(-12,0); if (g_ev.scan_done) g_ev.scan_done(); return; }")
+    text=replace(text,"nw_wifi_stats.last_err = r; g_scan_running = 0; if (g_ev.scan_done)",
+        "op13_end_scan(r,0); if (g_ev.scan_done)")
+    text=replace(text,"  g_scan_running = 0; nw_wifi_stats.scans++; nw_wifi_stats.stage = 6;",
+        "  if (!g_scan_running) return;\n  op13_end_scan(aborted ? -125 : 0,1);")
+    text=replace(text,"  if (C.state == NW_STA_SCANNING) C.state = NW_STA_IDLE;\n","")
+    a=text.index("int nw_wifi_scan(")
+    b=text.index("int op13_can_join(",a)
+    text=text[:a]+r'''int nw_wifi_scan(const uint8_t *ssid, size_t len) {
+  if (ssid || len) return -1;
+  lock();
+  if (!g_hw || !g_vif || C.state!=NW_STA_IDLE || g_req.kind!=REQ_NONE ||
+      op13_join_pending || op13_scan_queued || g_scan_running || g_connect_waits) {
+    unlock();return -1;
+  }
+  g_scan_directed=0;g_scan_ssid_len=0;
+  op13_scan_queued=1;g_req.kind=REQ_SCAN;
+  nw_wifi_stats.last_err=0;nw_wifi_stats.stage=5;
+  unlock();return 0;
+}
+'''+text[b:]
+    text=replace(text,"      op13_join_pending || g_req.kind!=REQ_NONE)",
+                 "      op13_join_pending || op13_scan_queued || g_req.kind!=REQ_NONE)")
+    return replace(text,"  op13_forget(&g_req,sizeof(g_req));op13_join_pending=0;g_req.kind=REQ_DISCONNECT;",
+        "  if (op13_scan_queued || g_scan_running) { unlock(); return; }\n"
+        "  op13_forget(&g_req,sizeof(g_req));op13_join_pending=0;g_req.kind=REQ_DISCONNECT;")
+
+
+def refresh_ids(text):
+    # The one PE worker has one radio. Do not change remain-on-channel operations.
+    anchor="static int ath12k_scan_stop("
+    text=replace(text,anchor,"static u32 op13_current_id = ATH12K_SCAN_ID;\n"
+        "static u32 op13_scan_sequence;\n\n"+anchor)
+    text=replace(text,".scan_id = ATH12K_SCAN_ID,",
+        ".scan_id = (ar->ab->id.device == 0x110e && !ar->scan.is_roc) ? op13_current_id : ATH12K_SCAN_ID,")
+    start=text.index("static int ath12k_mac_initiate_hw_scan(")
+    end=text.index("\n}",start)
+    fn=replace(text[start:end],"\targ->scan_id = ATH12K_SCAN_ID;",r'''	arg->scan_id = ATH12K_SCAN_ID;
+	if (ar->ab->id.device == 0x110e) {
+		op13_current_id = ATH12K_SCAN_ID | (op13_scan_sequence++ & 0xfffU);
+		arg->scan_id = op13_current_id;
+	}''')
+    return text[:start]+fn+text[end:]
+
+
+def ignore_stale_scan(text):
+    start=text.index("static void ath12k_scan_event(")
+    end=text.index("\n}",start)
+    fn=replace(text[start:end],"\trcu_read_lock();",r'''	/* Ignore an old completion before it can finish a newer scan. */
+	if (op13_track.owner == ab &&
+	    (op13_track.scan != le32_to_cpu(scan_ev.scan_id) ||
+	     op13_track.request != le32_to_cpu(scan_ev.scan_req_id) ||
+	     op13_track.vdev != le32_to_cpu(scan_ev.vdev_id))) {
+		op13_track.unmatched++;
+		return;
+	}
+	rcu_read_lock();''')
+    return text[:start]+fn+text[end:]
+
+
+def fresh_counts(text):
+    text=replace(text,"\tnw_sta_scan_done(aborted);\n}", "}")
+    return replace(text,"\t(void)hw;\n\tif (!aborted) {",
+                   "\t(void)hw;\n\tnw_sta_scan_done(aborted);\n\tif (!aborted) {")
+
+
+def refresh_board(text):
+    text=replace(text,"        int scan_observed = 0, scan_logged = 0;","        int scan_observed = 0;")
+    return replace(text,"            if (s_scan_done && !scan_logged) {\n                scan_logged = 1;",
+                   "            if (s_scan_done) {\n                s_scan_done = 0;")
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -1907,7 +2029,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+dst.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    station = profile == "station"
+    rescan = profile == "rescan"
+    station = rescan or profile == "station"
     nearby = station or profile == "nearby"
     singlemac = profile == "singlemac"
     twopool = profile == "twopool"
@@ -1942,9 +2065,10 @@ def stage(root, out, profile):
         traced = trace_board(s, profile)
         if polling: traced = polled_board(traced)
         if paired: traced = paired_board(traced)
-        return pe_join_board(traced) if station else traced
+        if station: traced = pe_join_board(traced)
+        return refresh_board(traced) if rescan else traced
     edit(root / "PianoWcn7860.cpp", board)
-    if station: edit(ath / "src" / "nw_sta.c", pe_join_station)
+    if station: edit(ath / "src" / "nw_sta.c", lambda s: refresh_station(pe_join_station(s)) if rescan else pe_join_station(s))
     if macorder:
         def filter_source(s):
             s = first_filter_error(s)
@@ -1958,6 +2082,7 @@ def stage(root, out, profile):
         def mac(s):
             result = scan_progress(s) if scanfull else call_scan_rings(s) if scanrings else scan_refill(s)
             if postlast: result = observe_start(result)
+            if rescan: return refresh_ids(primary_band(dual_scan(result)))
             if primary and not singlemac: return primary_band(dual_scan(result))
             if dualrx: return dual_scan(result)
             return upper_scan(result) if upper5 else result
@@ -1977,6 +2102,7 @@ def stage(root, out, profile):
             elif primary: result = primary_band(dual_wire(result))
             elif dualrx: result = dual_wire(result)
             elif upper5: result = upper_scan_wire(result)
+            if rescan: result = ignore_stale_scan(result)
             if fwreturn: result = mac_slot_counts(result)
             return count_shared(result) if twopool else result
         edit(src / "wmi.c", wmi)
@@ -1986,6 +2112,7 @@ def stage(root, out, profile):
     def worker(s):
         if ordered: s = ordered_worker(s)
         if singlemac or nearby: s = band_counts(s)
+        if rescan: s = fresh_counts(s)
         return transport_status(s) if modeack else s
     edit(ath / "src" / "nw_wifi.c", lambda s: replace(worker(s),
         'lx_log(3, "stuck: asking for the RAM dump: %d", mhi_force_rddm_mode(ath12k_pci_priv(ab)->mhi_ctrl));',
