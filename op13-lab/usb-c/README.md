@@ -1,60 +1,59 @@
-# OP13 USB-C：设备端实验记录
+# WinPE USB-C 直连
 
-仅针对项目中的 PJZ110、v43、26100 ARM64 离线 PE。**不要在电脑或其他设备安装本目录中的 INF**，它匹配的 ACPI 主机标识是通用标识。手机执行程序还会核对专用 PE 文件、ARM64、X:、ACPI 触控节点、唯一 USB 控制器、触控服务、USB 外设已拔出和关键文件哈希。电脑接收端只调用系统内建 WinUSB，不导入证书。
+[调试台](../README.md) · [真机测试记录](../V51.md) · [C1–C5 实验记录](HISTORY.md) · [构建与验证](../../BUILD.md)
 
-## C8 真机记录
+适用范围为国行一加 13（PJZ110）和项目的 Windows 11 ARM64 测试 PE。电脑运行接收端，手机运行 USB-C8 或 USB-C9。**一根能传数据的 USB 线就能回传报告，不需要扩展坞、U 盘或网线。**
 
-2026 年 12 月 29 日，v50 RAM 的 WinPE 用单根数据线完成 C8 双向通信。测试时电脑没有安装额外驱动。电脑识别出 `1209:0001`，手机报告 USBFN SuperSpeed，电脑发出新的随机数，手机在第二帧带回相同值。两帧落盘回读通过，手机显示收到最终 ACK。这次传的是 Q4R 的真实 Wi-Fi 失败报告。
+> 手机端驱动只供本项目的 PE 使用。`Op13Link.inf` 和 `Op13Session.inf` 匹配的控制器标识有通用性，请勿装到电脑或其他设备。电脑使用 Windows 自带的 WinUSB。
 
-| 版本 | 现象 | 处理 |
-|---|---|---|
-| C6 | 首次到 U5R，只收到 Attach。重新打开后 U1A，找不到子设备 | 区分两轮，检测到已撤销的子设备时提示先恢复主机 |
-| C7 | U1C，代码 39，状态 C0000018 | 在提示接线前加载失败。原包出现两个属性不一致的 .data 节 |
-| C8 | 实机两帧收发成功 | 用 MSVC 链接 ARM64 WDM 驱动，单独放置 KMDF 上下文类型信息，构建时检查节、导入和重定位 |
+## 什么时候要拔线
 
-C8 的上层过滤驱动只匹配这台测试 PE 的控制器资源。仅在用户确认已经接电脑、UFX 正在运行、DWC3 确认为设备角色后，才会尝试设置控制器会话有效信号。只修改固定的 QSCRATCH 位，结束时恢复，最长 120 秒。不写供电寄存器，也不向电脑开放磁盘、命令行或任意地址访问。实现对照 [Linux dwc3-qcom](https://github.com/torvalds/linux/blob/master/drivers/usb/dwc3/dwc3-qcom.c) 和 [SM8750 的同类实现](https://github.com/devnotcc/nx789j-woa/blob/main/ui/usbc/nxucm.c#L102-L170)。本次实测不能单独归因于某一处改动。
+| 手机此时接着什么 | 开始直连前 | 传完报告后 |
+| --- | --- | --- |
+| 没接任何东西 | 点「切换到直连模式」，到 U5 提示再接电脑，点「已连电脑」 | 可结束，不用点「恢复扩展坞」 |
+| 一根线直连电脑 | 手机已提示「已连电脑」且线已接好时直接确认。若电脑提前枚举失败，在等待复位时重插手机端 | 只传报告可以直接结束。接下来要用 USB 外设时，先拔电脑线再恢复主机模式 |
+| 扩展坞、键鼠、U 盘等外设 | 先确认触屏可用。弹出存储设备，拔掉整个扩展坞，再切换并直连电脑 | 如需接回外设，拔掉电脑线，点「恢复扩展坞」，等根集线器启动后再接坞 |
+| 充电器或另一台手机 | 先断开。只有直连电脑时才确认「已连电脑」 | 不适用 |
 
-**UEFI Link** 另用 `1209:0002` 和独立接口 GUID。固件只解析 16 字节请求，PC 校验两次 32 字节响应。它在运行 Windows 前使用，和下面的 WinPE UFX 故障码无关。
+**为什么会提到触控？** 切换时手机放弃 USB 主机角色，原来的 USB 键鼠会离线。手动模式靠触屏操作后续按钮。`Link.cpp` 在切换前还检查 `OP13T001` 和 `Op13TouchLive`，接没接扩展坞都会检查。自动联测由 `WifiRun.exe` 操作本机窗口，同样保留触控和外设检查。
 
-## 历史记录
+**为什么没接扩展坞也可能看到「恢复扩展坞」？** 按钮恢复的是 USB 主机驱动。`P4R`、`U1P` 等故障有时要借这一步清理上一次设备模式，端口空置即可，不用找一个扩展坞。
 
-- `gen_sm8750_acpi.py` 和项目中的 DSDT 只有 `USB0 / ACPI\PNP0D10`，由 USBXHCI 管理。`OP13T001` 是 `TPL0` 触摸占位节点，和 U 盘枚举不是同一台设备。项目的 `PlatformBootManager.c` 在 BDS 和 ExitBootServices 两处调用 `ForceDwc3HostMode`。当前源码还含后续版本的改动；这些文件不视为已逐字节还原 v43 源码。
-- 取自手机的 `op13_running.dtb` 包含 `snps,dwc3`、`dr_mode=otg`、`usb-role-switch`，另有 Qualcomm PHY 和 PMIC GLINK UCSI 节点。安卓硬件描述有双角色，不代表当前 PE 已经有完整的 Type-C 角色控制。
-- PE 已含微软的 `ufxsynopsys`、`genericusbfn` 和 `USBFunctionController` 类。缺 `ufx01000.sys`、`Services\Ufx01000`、`Control\Wdf\Kmdf\UFX`。两套系统默认都没有本实验的 `Control\USBFN` 配置。完整 ISO 文件名含 26300；取出的 UFX 本体是 ARM64 10.0.26100.1，微软签名通过，Synopsys 与 PE 的文件哈希一致。保留 PE 原版 GenericUsbFn，不混用两套不同版本的该文件。
-- C1 经手机手动确认后，实际读到 `U1 / UFX / 子设备无 / 37 / 0xC0000034`。即 PnP 已绑定 UFX，驱动进入 DriverEntry 时失败；不是 PC 数据线故障的证据。0xC0000034 为 STATUS_OBJECT_NAME_NOT_FOUND，并未直接给出对象名。
-- C2 的重点是按完整 ISO 的 SYSTEM 配置补回 **`HKLM\SYSTEM\CurrentControlSet\Control\Wdf\Kmdf\UFX\Versions\1\1` 的 `Service` 字符串值 `Ufx01000`**。只写入本轮 PE，回读通过再交给 PnP；值不匹配则停止。WDF 绑定缺项是目前最明确的解释，是否解决以 C2 上机结果为准。附带「恢复扩展坞」按钮，会先要求拔线再尝试重新绑定哈希一致的原装 `usbxhci.inf`，检查根集线器是否启动。
-- C2 实测显示 P3 服务 0x0000000D，发生在 KMDF 写入与 USB 角色切换之前。C1 运行后已存在服务，触发了此前未跑过的复用分支。原逻辑把查询失败和路径校验失败合成了 0xD。本机只读对照 Ufx01000、Ucx01000、UrsCx01000、USBXHCI、Wdf01000：传 512 KiB 时五次均报 1783，传 8192 字节时五次均能读取。C3 使用 [QueryServiceConfigW 文档规定的 8 KiB 上限](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-queryserviceconfigw)，保留原始错误号，并区分 P3O 打开、P3Q 查询、P3T 类型、P3B 路径。当时 PC 端口 43 也未证明手机设备端已启动。
-- C3 在 U 盘上的名称为 USB直连-C3.exe，本地构建名为 C3.exe。使用同一微软 UFX、同一测试 INF 和签名目录。x64 实测同一只读函数正常，ARM64 已核对 91 个 PE 导入和 3 项资源。保留已归档的 C1、C2 和 C3，不重新签署旧包。
-- 没有改动固件、操作物理寄存器或强制 VBUS 供电。若 UFX 初始化通过但没有 Attach/Reset 事件，还需核对板级 PHY、CC、VBUS 和微软驱动需要的通知接口。两套 SYSTEM 均未见 `QcUsbFnSSFilter`。绝不以其他硬件 ID 代替本机设备，也不据此认定只缺一个过滤驱动。
+## 接收一次报告
 
-## C4 修复与验证范围
+1. 电脑端在调试台选 `5`。也可以从仓库根目录运行下面的命令。已有 `T` 或 `R` 接收窗口时只保留一个。
+2. 手机进入 WinPE。要带上本次 Wi-Fi 状态，先运行 `OP13-WiFi` 并等结果。只验证直连可跳过。
+3. 打开手机桌面的 USB-C 程序，按上表操作。报告发送中保持连接，等电脑核对回显、写入并回读文件。
+4. 电脑提示发出最终 ACK 后，核对手机是否显示「USB-C 双向通信已通过」。再次采样前先在电脑重新开始接收。
 
-2026-12-14，C3 的两次手机照片均显示 U1、UFX、子设备无、代码 0、KMDF 有、Ufx01000 与 Synopsys 开、Fn 停。第二次接线后仍未通过。C3 只按实例名前缀查子设备，服务状态也不能反映单个节点的启动状态。
+```powershell
+.\venv\Scripts\python.exe .\op13-lab\usb-c\host_link.py --wait 600 --samples 2
+```
 
-本地 ARM64 10.0.26100.1 `ufx01000.sys` 的 SHA-256 前缀为 `f8a4385e`。对照匹配的微软符号和该版本驱动，发现 C3 生成的 USBFN 有两处缺项。
+### 怎样判断成功
 
-- `UfxRegistryDeviceRead` 在根键存在时先打开相对的 `Default`（RVA 42D94–42E18），失败进入清理分支。C4 在自有易失树补 `USBFN\Default`，填入设备版本 0100 和三个设备类属性 0，沿用根键的实验 VID、PID 和字符串。
-- 该版本会同时验证当前配置和名为 `Default` 的配置，且各自的 `InterfaceList` 需要至少一项（RVA 47770–477F8、47C4C–47C98）。C4 给 `Configurations\Default` 和 `Configurations\OP13Lab` 设置相同的单项 `GENERICUSBFN` 列表及 WinUSB 兼容描述符。保留 `IncludeDefaultCfg=0`，避免将两份列表合入同一配置。未改 SYS、INF、UEFI 或 USB 角色策略。
-- 首次创建后重新打开核对两棵树。已有 C1–C3 仅在项目标识、设备信息、所选配置、双零结束的多字符串和描述符逐字节匹配时才补两个都不存在的子键。遇到冲突就停止。已绑定旧 UFX 的同轮 PE 需要先恢复主机再切换。此时 C4 提示 P4R，不在运行中的 UFX 下修改配置。
-- C4 在切换前尝试打开仅本轮的 UFX 和 Synopsys 实时事件跟踪，只保留有限条诊断摘要。ETW 不可用时仍继续 USB 测试。U1 同时按 ACPI 控制器直属子节点的硬件 ID、兼容 ID 和服务名判断，区分驱动已绑定和节点已启动。日志写在 PE 的 X:，不经 USB 自动上传 ETW 数据。原测试 U 盘上的 `OP13\USB直连-C4.exe` 已与电脑构建逐字节核对。以上静态检查和离线模拟不能确认真机枚举或双向传输。
+| 看到的结果 | 能确认的事情 |
+| --- | --- |
+| 设备管理器出现 `OP13 Link C8` | Windows 已识别 WinUSB 接口。C9 在这台电脑上也出现过这个名称，请看本轮报告的首条 `usb_c8` 或 `usb_c9` 记录 |
+| 电脑核对两帧并写出最终 ACK | 电脑收到了手机的数据，也核对了第二帧带回的新随机值 |
+| 手机显示「双向通信已通过」 | 手机收到了最终 ACK，本轮双向收发完成 |
+| Wi-Fi 报告显示 `err=-11` 或 `err=-110` | Wi-Fi 测试失败。USB 可以成功传回一份失败报告 |
 
-## C5 修改与验证范围
+电脑把每轮的 `.txt` 和 `.frames/` 写入 `op13-lab/out/usb-reports/`。C8 手机日志在 `X:\OP13-Link-C8\status.txt`，C9 在 `X:\OP13-Link-C9\status.txt`。`X:` 会随重启清空。排查时优先保留版本、状态码、事件掩码和时间，无须公开序列号、热点名称或地址。
 
-2026-12-19，仍用 v43、原测试 INF/CAT 和微软驱动。没有改分区、切换固件角色、加入常驻服务或向 PC 安装驱动。C4 的配置只有在项目标识、设备信息和描述符完整匹配时才能复用。
+## 端口重置失败怎么办
 
-- **U1**　保留 C4 两处 Default 配置。若等待约 3.6 秒后接口仍未出现，且确认绑定 UFX 的唯一控制器已启动、无问题码、查询成功、完全没有子设备，向该控制器发一次[异步重新枚举请求](https://learn.microsoft.com/windows/win32/api/cfgmgr32/nf-cfgmgr32-cm_reenumerate_devnode)。不会全机扫描或强制重装。R0 表示请求已受理，R 加其他值是 CM 返回码，-0 表示未触发。以实际子设备和应用接口为准。
-- **U3/U5**　参考[红魔 nxlink](https://github.com/devnotcc/nx789j-woa/blob/main/tools/nxlink/phone/nxlink.cs#L230-L271) 和本地 26100 的 UFX 符号，优先读 GET_CLASS_INFO_EX，遇到不支持的接口再用旧调用。控制请求成功且报告长度为零时，先前清空的输出缓冲区仍须含有效成对端点或合法事件。零填充、错向端点、同一个管道 ID、截短及未知事件均拒绝。实际数据收发始终检查长度。Attach 可能由驱动主动报告，不能证明电脑已识别手机。
-- **双向验证**　每帧固定 4095 字节。首行设备信息之后为 `usb_c5 round=0 echo=00000000 speed=2 events=134` 形式的状态，速率 1/2/3 分别对应 Full/High/Super，4 表示尚无速率，events 按事件枚举值置位。电脑发 21 字节的 `OP13-NEXT/1 XXXXXXXX\n`，手机只接受八位非零大写十六进制值，重新采样并回传递增的序号和校验值。随机回显用来确认本轮双向收发，不验证设备身份。默认两帧，电脑端 `--samples` 可选 2–20，第 3 帧起间隔 1 秒。只保存最后一帧。电脑仍接受旧版单帧，C5 手机必须使用新版电脑接收端。
-- **证据边界**　C3 的 U1 属于接口出现前的失败。U3/U5 兼容改动只作用于后续阶段。测试程序通过模拟 WinUSB 和 IOCTL 校验握手、异常及恢复路径，不代表本机 DWC3、CC、VBUS 或真实传输已经通过。
-
-## 从哪看失败
+- 手机显示「切换到直连模式」时，先完成手机端切换。仅插数据线不会启动手动版。
+- 手机显示「等待复位」，电脑当前报代码 43 时，若 C9 正在重试，先等它结束。仍未识别就拔插一次手机端的线。电脑上次留下的错误记录不能用来判断本轮。
+- 已超时且按钮显示「重试直连」时，先拔线，点重试，等出现「已连电脑」再插线确认。手机已进入结果页，电脑接收端却关了，可以重新开启接收，手机点「再次发送报告」。
+- 手机还没有提示接线就出现 `U1C` 或代码 39，先查控制器驱动和子设备。此时反复插拔线通常无法解决驱动加载失败。
 
 | 手机提示 | 先看什么 |
 |---|---|
-| X0、P0–P2 | 本轮 PE、触摸、U 盘释放、X: 文件与哈希；此时还没有换驱动。 |
+| X0、P0–P2 | 检查 PE 版本、触控服务、外设占用和内存盘文件哈希。此时尚未更换驱动。 |
 | P3、P3K、P4 | 类服务、KMDF 版本映射或 USBFN 配置。保留原错误码。 |
-| P5–P7 | PnP 驱动绑定、设备占用或要求重启。程序不会自动重启。 |
-| P4R | 旧设备模式仍在运行。保持 USB 口空置，先恢复扩展坞，成功后再点切换。 |
+| P5–P7 | PnP 驱动绑定、设备占用或要求重启。切换程序会停止。 |
+| P4R、U1P | 旧设备模式仍在运行。保持 USB 口空置，先恢复扩展坞，成功后再点切换。 |
 | U1C / U1A | 控制器未就绪 / 未发现目标通信子设备。保留直接子设备总数、Fn、问题码和 ETW 行。 |
 | U1B / U1G | 通信子设备未启动 / 已启动但应用接口未发布。保留 NTSTATUS 与 ETW 行。 |
 | U1Q / U1D | 设备树或接口查询失败 / 同一 GUID 出现多个接口。不会盲选接口。 |
@@ -62,40 +61,20 @@ C8 的上层过滤驱动只匹配这台测试 PE 的控制器资源。仅在用�
 | U5A / U5R / U5C | 未收到连接或复位 / 只见 Attach 未复位 / 复位后未配置。保留事件掩码及速率。 |
 | U5E / U5L / U5S / U5P / U5T | 事件无效、事件长度异常、速率不支持、端点不匹配、总线关闭。 |
 | U6–U7 | 发送失败、短写、回显请求或最终 ACK 不符合协议。核对电脑端是否已升级和保存。 |
-| R0–R3 | 回到 USB 主机模式的步骤，未确认根集线器启动时不要假定已恢复。 |
+| R0–R3 | 回到 USB 主机模式。等根集线器启动后再接外设。 |
 
-详细轨迹在 `X:\OP13-Link-C5\status.txt`，重启后消失。ETW 行的两个数是事件总数和错误数，U 和 S 分别代表 UFX 和 Synopsys。可见驱动文件与行号、状态码或最近状态名。设备管理器里的既有 PC 端口 43 错误不计作新的测试事件。恢复主机后还要以实际接上 U 盘可读取为准。
+## 版本与协议
 
-## 协议界限与判据
+| 版本 | 现象与结论 |
+| --- | --- |
+| C6 | 收到 Attach，未收到复位。第二次打开时未发现通信子设备，两个错误属于不同轮次 |
+| C7 | 控制器未就绪。手机代码 39，状态 `C0000018` |
+| C8 | v50 RAM 真机完成两帧收发和最终确认，速率值 `3`。更换了驱动链接方式，检查节、导入和重定位 |
+| C9 | Q12、Q13、Q14 都回传了两帧，Q13 和 Q14 手机确认通过。加入一次会话重试，仍有需要重插线或手动切换的情况 |
 
-- 私有实验 ID `1209:0001` 是共享测试值，不唯一，只供本机测试，不作分发。PC 按专用接口 GUID、VID/PID、USB 接口类别、成对的 Bulk 端点和协议一起核对，发现多个候选就停止。没有 HID、存储模拟、ADB、命令执行或全盘访问。
-- 手机只读当前 `PianoWcn7860.log` 中指定的诊断行，跳过热点条目，不读取其他用户文件。每次只发 4095 字节、以 0 补齐。即使没有 Wi-Fi 日志，也能测试握手。PC 验证格式、用新文件名写入并回读之后，才发 11 字节 `OP13-ACK/1\n`。
-- **手机确认 ACK** 才能证明双向链路；仅看到 VID/PID、PC 记录已写入或软件自测通过均不等价。C5 没有提供任意测试包下发能力。
-- 构建校验在 `out/C5/SHA256SUMS.txt`，旧包和源码留在原目录。电脑收到合法报告后才会在 `out/usb-reports/` 下生成文件。PC 端入口和手机操作见上级目录的说明。
+- WinPE 实验设备使用 `1209:0001`。接收端还核对接口 GUID、接口类别和一对 Bulk 端点。发现多个候选时停止。UEFI 调试另用 `1209:0002`，见[高级工具](../README.md)。
+- 每帧 4095 字节，空余部分补零。C5 起默认两帧，可选 2–20 帧。电脑用 `OP13-NEXT/1` 请求下一帧，核对轮号、版本和随机回显，回读落盘文件后才发送 `OP13-ACK/1`。C6 起逐帧保存。随机回显用于核对收发顺序，不能认证设备身份。
+- 报告包含当前测试的数字快照、驱动哈希、运行状态和筛选后的诊断行。协议不提供 ADB、远程 CMD、任意文件传输或磁盘访问。
+- C9 复用 C8 的过滤驱动。在手机已确认直连、会话有效、尚未复位且原通知仍在等待时，程序才尝试释放并重新申请同一会话。它不重置电脑端口，不改变 VBUS 供电，沿用原有 120 秒时限。`retry` 的值为 `0` 未触发、`1` 已释放、`2` 已重新申请、`3` 已停止、`4` 已重新生效。`3` 单独不能说明停止原因，`4` 也不能代替最终 ACK。
 
-## 复查与构建
-
-在项目根目录用本地 Python 3.12。下列命令不向手机或 U 盘写入任何东西，也不加载主机驱动。
-
-```powershell
-$py = '.\venv\Scripts\python.exe'
-& $py .\op13-lab\usb-c\inspect_usb.py
-& $py .\op13-lab\usb-c\host_link.py --test
-& $py .\op13-lab\usb-c\test_usb.py -v
-& $py .\op13-lab\usb-c\test_c5_host.py -v
-& $py .\op13-lab\usb-c\test_pe_logic.py
-& $py .\op13-lab\usb-c\test_pnp.py
-& $py .\op13-lab\usb-c\test_ufx_trace.py
-& $py .\op13-lab\usb-c\test_transport.py
-& $py .\op13-lab\test_lab.py -v
-```
-
-- `extract_usb.py --iso "完整 ARM64 ISO 路径"` 从只读源和现有 `out/pe-offline-01/boot.wim` 对照 27 个文件，临时解出的 install.wim 在检查结束后移除；传 `--copy-missing` 只补不存在的本地文件。也可用 `--wim` 直接指定 install.wim。另需 7-Zip、wimlib、Windows SDK 26100、WDK、LLVM、Visual Studio C++、pefile、python-registry。没有将完整安装映像放进测试包。
-- `build_link.py --tag C8 --test-cert <本机测试证书指纹>` 在本地新输出目录编译一份带新标签的构建。C8 复用包时会检查 INF、CAT、过滤驱动及其构建输入。测试签名只针对本机 PE 已使用的测试证书。微软原版 SYS 不做修改。x64 版本仅作内嵌数据、排除宿主机、端点和包内容检查，ARM64 GUI 另核对 PE 导入与资源。不要将新标签视为新版本实测。
-- 校验脚本对真实 ISO/PE SYSTEM 的类映射做对照，还在临时目录中验证 ACK 时机、写盘失败、异常包、重复接口、U 盘文件保护。测试过程不打开实际 USB 端点。
-
-- test_pe_logic.py 使用内存模型核对 KMDF、USBFN、C1–C4 配置兼容、外设保护与主机恢复。
-- test_pnp.py 模拟 CM 调用，检查空控制器只申请一次重新枚举，异常、有子设备或主机状态都跳过。test_ufx_trace.py 核对 ETW 模板与清理路径。
-- test_transport.py 对 7 组输入各重放 34 种路径，将 C++ 生成的两帧报告交给 PC 接收逻辑并逐字节核对 NEXT 和 ACK。test_c5_host.py 覆盖 2–20 帧、乱序、重放、读写失败和旧协议。模拟报告存入临时目录，未计入真机报告。
-
-参考：[微软设备端驱动](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-device-side-drivers-in-windows)、[USB 双角色栈](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-dual-role-driver-stack-architecture)、[USBFN 描述符配置](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-registry-settings-for-a-function-controller-driver)、[GenericUsbFn](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/user-mode-services-ufx)、[Type-C 控制器启动要求](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/function-controller-bringup-for-a-usb-type-c-system)、[代码 37](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/cm-prob-failed-driver-entry)、[NTSTATUS 对照](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55)、[私有测试编号](https://pid.codes/1209/0001/)。
+实现见 [Link.cpp](Link.cpp)、[SessionSignal.h](SessionSignal.h)、[SessionRetry.h](SessionRetry.h) 和 [host_link.py](host_link.py)。设备模式信号对照 [Linux dwc3-qcom](https://github.com/torvalds/linux/blob/master/drivers/usb/dwc3/dwc3-qcom.c) 和 [SM8750 同平台实现](https://github.com/devnotcc/nx789j-woa/blob/main/ui/usbc/nxucm.c#L102-L170)。[校验清单](../checksums/) 包括 C1 至 C9，可对照 [C8](../checksums/C8.txt) 和 [C9](../checksums/C9.txt) 核对本地包。

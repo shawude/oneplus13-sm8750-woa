@@ -1,83 +1,81 @@
-# 在一加 13 上跑 Windows 11 ARM64
+# 一加 13 Windows on ARM
 
-这台一加 13 已经能进 WinPE 桌面了。任务管理器里能看到 8 个逻辑处理器、15.1 GB 内存，横屏显示正常。接上**带独立供电的 Type-C 扩展坞**，键盘和鼠标都能用。
+国行一加 13（PJZ110，`dodge`，SM8750）的 UEFI、Windows ARM64 驱动与调试工具。
 
-我用的是国行一加 13（PJZ110，代号 `dodge`），处理器是骁龙 8 至尊版 SM8750，安卓底包是 Android 17。UEFI 基于 [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium)，测试用的系统是 BYDJ PE V3.0.3（Windows 11 24H2 ARM64，26100.1742）。
+**目前能进入 WinPE 桌面，能用触屏操作，也能用一根 USB-C 数据线向电脑回传诊断报告。** 接键鼠已验证带独立供电的扩展坞。Wi-Fi 还没扫到热点。
 
-## 现在一根线能做什么？
+[调试台操作指南](op13-lab/README.md) · [USB-C 接线与排错](op13-lab/usb-c/README.md) · [真机测试记录](op13-lab/V51.md) · [构建与验证](BUILD.md)
 
-一加 13 在 **WinPE 里已经跑通 USB-C 双向通信**。v50 RAM 搭配 C8，电脑收到了两帧 Wi-Fi 诊断数据，核对完随机数和文件后发回 ACK，手机也显示收到确认。现在查 Wi-Fi 不用来回换 U 盘了。
+## 先按用途选入口
 
-独立的 [v51 UEFI 试验版](images/Mu-dodge-WOA-v51-uefi.img) 在高级工具里加了三键 Shell、UFS 与 RPMB 只读信息和独立的 USB 调试入口。这份镜像不含 Windows 和私有 PE。UEFI 调试入口还缺真机握手，先前跑通的是进 WinPE 后的 C8。版本记录和按键说明见[调试台](op13-lab/README.md)。
+| 我手上有什么 | 从哪里开始 | 需要注意 |
+| --- | --- | --- |
+| 手机、电脑和数据线，手机已进项目的 WinPE | 在电脑打开调试台选 `5`，手机打开 USB-C8 或 USB-C9 | 直连电脑即可。没有接扩展坞，传完就可以结束 |
+| 手机已装好原 PE 01，电脑有匹配的 RAM 测试镜像 | 调试台选 `T` 或 `R`，在 RAM 版主菜单选 `02 WinPE 测试` | `T` 对应 v50 RAM，`R` 对应 v51 RAM。两个入口都需要本地文件 |
+| 有外接电源、扩展坞和键鼠，想复测 USB 主机模式 | 已备好 ARM64 PE 时可用 [v35](images/Mu-dodge-WOA-v35-usb-host.img) | 进入 UEFI 后换接带电源的扩展坞。v35 缺少项目触控节点 |
+| 只有公开仓库，想看 UEFI 菜单和高级工具 | [v51 独立版](images/Mu-dodge-WOA-v51-uefi.img) · [SHA-256](images/Mu-dodge-WOA-v51-uefi.sha256) | 可用手机三键操作。这个镜像不含 Windows、RAM 版 `02` 或 WinPE 直连程序 |
 
-## 想进桌面，选哪个镜像？
+[images](images/) 提供独立引导镜像。[WinPE 启动模板](winpe-esp-template/) 需要自行准备 ARM64 的 `sources/boot.wim`。项目测试机已在 `hybridswap` 上准备好 1 GiB 的 PE 01。公开仓库不提供这份基线、RAM 差分、签名材料、专用测试包或真机日志。
 
-先用 [v35](images/Mu-dodge-WOA-v35-usb-host.img)，键鼠就是在这版上试通的。后面几个版本主要在折腾触控和 UEFI 菜单。想跟着做 USB-C 直连测试的话，用带中文横屏菜单的 [v43](images/Mu-dodge-WOA-v43-uefi-zh-landscape.img)。
+## USB-C 接线
 
-**这两个镜像只负责引导，WinPE 得另外准备。** 我这台机器上，PE 已经放在了 `hybridswap` 分区。仓库里有一份 [WinPE 启动模板](winpe-esp-template/)，需要自己补上 ARM64 版的 `sources/boot.wim`。
+手机只有一个 USB-C 口。接键鼠时手机作主机，向电脑传报告时手机作设备。**「恢复扩展坞」会把手机切回 USB 主机模式。** 只有要接回 USB 外设，或程序明确提示需要恢复时才用它。
 
-如果手机上已经装好了 ARM64 PE，把手机重启到 Bootloader，连上电脑，在仓库根目录执行这条命令。
+| 情况 | 怎样接线 |
+| --- | --- |
+| 一根数据线，手动直连 | 在手机上点「切换到直连模式」，出现「已连电脑」时确认手机和电脑已直连，再点该按钮。若之前一直插着线且电脑报端口复位失败，在此时重新插线 |
+| 从扩展坞切到电脑 | 先确认触屏可用，安全弹出 U 盘，拔掉整个扩展坞，再按上面的直连步骤操作。切换后扩展坞上的键鼠会暂时失效 |
+| 从电脑切回键鼠 | 等手机显示通信通过，拔掉电脑线，点「恢复扩展坞」。等手机确认主机恢复，再接扩展坞 |
+| 专用自动联测镜像 | 从 Fastboot 到 WinPE 可以先保持直连。出现「等待复位」且电脑报代码 43 时，再重插手机端的数据线 |
+
+手动版和自动版都会检查本机的触控服务。自动版由本地程序操作界面，其他机型不能据此假定可以跳过触控检查。具体步骤和出错后的处理见 [USB-C 指南](op13-lab/usb-c/README.md)。
+
+> 电脑使用系统自带的 WinUSB。请勿在电脑上安装 `Op13Link.inf` 或 `Op13Session.inf`。直连收报告无需打开大容量存储，也无需向电脑暴露手机分区。
+
+## 已验证到哪一步
+
+| 功能 | 结论 | 验证范围 |
+| --- | --- | --- |
+| WinPE 启动与显示 | 已进桌面 | Windows 11 24H2 ARM64，横屏，任务管理器显示 8 个逻辑处理器、15.1 GB 内存 |
+| 触控 | 已操作桌面 | Synaptics S3910，配合 `OP13T001`、[Op13TouchLive](src/Op13TouchLive/) 和 [Op13TouchAgent](src/Op13SynaTouch/agent/) |
+| WinPE 直连 | C8、C9 双向通信通过 | `1209:0001`。电脑核对两帧并落盘，手机收到最终确认。仍会遇到 USB 端口复位失败 |
+| 键鼠 | 带电扩展坞通过 | 手机单独给扩展坞供电尚未验证 |
+| Wi-Fi | 扫描未通过 | Q13 提交请求后等待启动事件超时。Q14 在配置队列 185 时停止。两轮都报 `-110`。连接、获取 IP 和上网均未验证 |
+| UEFI 直连 | 待验证 | `1209:0002`。v50 报 `Unsupported`，v51 增加了 USB 3.x 描述符 |
+| UFS / RPMB | 只读能力信息 | 从 UFS 卡信息和设备路径读取。没有读取 RPMB 内容、密钥或防重放计数器 |
+| GPU | 加速待验证 | 已有 [Adreno A830 适配代码](src/WOA-Driver-Piano/PianoA830/)。目前只确认了桌面显示 |
+
+`v` 表示 UEFI 版本，`C` 表示 WinPE 直连程序，`Q` 表示 Wi-Fi 测试版本。更新其中一项不会自动更新另外两项。USB 通信通过只说明报告传输成功，Wi-Fi 结果要看报告里的扫描状态和热点数。
+
+## 临时启动独立 UEFI
+
+以下步骤适用于已解锁、已核对机型的测试机。先保存工作，确保电脑只连接目标设备，并在 Bootloader Fastboot 下操作。以下命令从仓库根目录执行。
 
 ```powershell
-fastboot boot images/Mu-dodge-WOA-v35-usb-host.img
+fastboot devices
+fastboot getvar product
+fastboot getvar current-slot
+fastboot getvar unlocked
+Get-FileHash .\images\Mu-dodge-WOA-v51-uefi.img -Algorithm SHA256
+Get-Content .\images\Mu-dodge-WOA-v51-uefi.sha256
 ```
 
-看到 UEFI 菜单后，拔掉连电脑的数据线，换上已经接好电源和键鼠的扩展坞，选 Windows 启动项。这里用的 `fastboot boot` 只临时启动一次，不会改写 `boot` 或 `userdata`。
+本项目测试机返回 `sun`、`a`、`yes`。同时确认机型为 PJZ110，核对镜像哈希与校验文件一致。任一结果不符或无法确认时先停止，无需切槽或解锁来配合脚本。确认匹配后执行一次临时引导。
 
-## 为什么能接鼠标，连电脑传日志还没通？
+```powershell
+fastboot boot .\images\Mu-dodge-WOA-v51-uefi.img
+```
 
-接鼠标时，手机是 USB 主机。v35 里有个 [ForceDwc3HostMode](src/Mu-Silicium/Silicon/Qualcomm/QcomPkg/Library/PlatformBootManagerLib/PlatformBootManager.c) 函数，专门把 DWC3 控制器切到主机模式。UEFI 选启动项时调一次，交给 Windows 接管前再调一次。
+`Booting OKAY` 表示引导加载器接受了镜像。用音量键移动、短按电源确认。独立版的高级工具在 `03`，RAM 版在 `04`。临时启动命令不刷分区，后续手动选择大容量存储、FFU 等操作有独立风险。
 
-直连电脑时，主机换成了电脑，手机得切到设备模式。现在调一次驱动，看日志还得接网线或者来回插 U 盘。我想省掉这一步，直接插一根线，让电脑发个请求，手机把刚采到的数据传回来。
+## 仓库结构
 
-C6 进过设备模式，但只收到 Attach，等不到电脑复位。C7 在加载控制器时遇到代码 39。C8 调整了驱动链接和节布局，保留只在设备模式和用户确认接线后才启用的会话信号。这轮用的测试编号是 `1209:0001`，没有在电脑上装驱动。
-
-接线和操作步骤写在[调试台说明](op13-lab/README.md)里。遇到报错可以对照 [USB-C 实验记录](op13-lab/usb-c/README.md)里的错误码，核对旧包用 [C1 到 C8 的 SHA-256 清单](op13-lab/checksums/)。
-
-> **别在电脑上安装 `Op13Link.inf` 或 `Op13Session.inf`。** 它匹配的是通用 USB 主控制器，只给这台手机的测试 PE 用。电脑端直接用系统自带的 WinUSB。
-
-## 触控、Wi-Fi 和显卡
-
-触控芯片是 Synaptics S3910。早期卡在供电和 SPI 读写上，后来加了 `TPL0 / OP13T001` 这个 ACPI 节点，改用 GPIO 模拟 SPI。[Op13TouchLive](src/Op13TouchLive/) 负责读触点，[Op13TouchAgent](src/Op13SynaTouch/agent/) 把坐标转成桌面输入。v35 还没有这个触控节点，第一次进 PE 记得备好键鼠。
-
-Wi-Fi 还不能扫描热点。日常镜像保留 Q5。Q10 在一加 13 上收到双频模式确认并完成八条 HTT 配置的传输，WMI 参数 35 仍返回 `-11`，扫描次数为 0。后续测试版与日常包分开构建。详细结果见[测试记录](op13-lab/V51.md)。
-
-[CPU 调频](src/Op13CpuFreq/)和 [Adreno A830](src/WOA-Driver-Piano/PianoA830/) 的改动也放上来了。桌面能正常显示，GPU 硬件加速还没验证。
-
-## 想自己编译的话
-
-[src/](src/) 只放了改过的文件。先准备好对应版本的上游源码，再按目录把文件放回去。编译 Windows 驱动还需要 SDK 和 WDK。Wi-Fi 用的 `out_win` 里只放了改过的 MHI 和 ath12k 源文件。
-
-| 本地目录 | 上游版本 |
+| 路径 | 内容 |
 | --- | --- |
-| [Mu-Silicium](src/Mu-Silicium/) | [Mu-Silicium 4.2](https://github.com/Project-Silicium/Mu-Silicium/tree/8c9db110c7676e63c0ced63fe86815028ad84793)，子模块用 [Mu_Basecore](https://github.com/microsoft/mu_basecore/tree/c96049e1353260dadb7477a5ab70dec868db6c65) 和 [Silicium-ACPI](https://github.com/Project-Silicium/Silicium-ACPI/tree/027e3a301c1ee36a1053a30974e73c1e635927e8) |
-| [Op13SynaTouch](src/Op13SynaTouch/) | [nx809j-touch-driver · bf3586c](https://github.com/Flashbang-Time/nx809j-touch-driver/tree/bf3586c51bbb0f8e8139574464a4bfad8fa34b7c) |
-| [WOA-Driver-Piano](src/WOA-Driver-Piano/) | [WOA-Driver-Piano · 392b21d](https://github.com/xiaomi-pad-8-pro-development/WOA-Driver-Piano/tree/392b21d13288ff492a41e5c6c393c037ddb08029) |
+| [src](src/) | 按上游目录存放的变更文件，需覆盖到对应源码树后构建 |
+| [acpi/dodge](acpi/dodge/) · [scripts](scripts/) | ACPI、PE 打包工具和 WIM 更新清单 |
+| [op13-lab](op13-lab/) | 电脑接收端、手机端测试程序源码、联测与回归测试 |
+| [images/archive](images/archive/) · [patches](patches/) | 旧镜像和早期补丁 |
+| [lan-debug](lan-debug/) | 早期有线网络调试工具，仅供隔离测试网络使用 |
 
-复现 v35 可以从 [这份补丁](patches/mu-silicium-dodge-woa.patch) 入手。它是 UTF-16 LE 编码，用 Git 打补丁前先转成 UTF-8。当前 `src/` 里已经有 v43 以后的改动，直接拿来编译，得到的镜像会和当时的不一样。
-
-- [ACPI 表](acpi/dodge/)由 [gen_sm8750_acpi.py](scripts/gen_sm8750_acpi.py) 生成，八核、USB 和触控的资源配置都在这里。
-- [PE 打包脚本](scripts/)按 4 KB 扇区、1 GiB 镜像写的。打包脚本和 [BYDJ 的 WIM 更新清单](scripts/bydj/)里有我本机的路径，跑之前记得改。
-- [网线调试脚本](lan-debug/)只在隔离的测试网络里用。早期的 `lan_server.py` 会把整个调试目录开放给能访问它的设备。
-
-<details>
-<summary>调试工具用到的本机设置</summary>
-
-| 脚本 | 环境变量 | 要填的内容 |
-| --- | --- | --- |
-| [boot_once.py](op13-lab/boot_once.py) | `OP13_SERIAL` | 手机序列号。脚本会校验所选镜像。公开的独立版用 `--uefi`，RAM 版需在本地构建。 |
-| [transfer.py](op13-lab/usb-c/transfer.py) | `OP13_USB_VOLUME` | 原测试 U 盘的卷 GUID 路径。脚本还会核对盘上已有文件的哈希。 |
-| [build_touch_live.cmd](src/Op13TouchLive/build_touch_live.cmd) | `OP13_SIGN_SHA1` | 本机测试证书的 SHA-1 指纹。 |
-
-签名材料、打包了驱动的测试程序和手机传回来的报告都留在本地。部分测试会读取这些文件，刚克隆下来的仓库跑不完全部用例。
-
-</details>
-
-<details>
-<summary>旧镜像和源码版本怎么对应</summary>
-
-v36 到 v40 主要在试 S3910 供电、复位和 ACPI。v41 加了设置菜单和 Shell，v42、v43 调整了中文和横屏显示。v43 放在 [images/](images/) 下，其他几版和后来的 v44、v45 都在 [archive/](images/archive/) 里。
-
-12 月 3 日到 19 日的提交是按各阶段文件的最后修改时间（UTC+8）补录的。早期触控源码取自 12 月 6 日的备份，USB-C 的 C1 到 C4 各有一份源码快照，C5 取自当时的工作目录。有几版只剩镜像，没法逐版还原源码。
-
-</details>
+测试环境为国行 PJZ110、Android 17 底包、[Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) 和 BYDJ PE V3.0.3（26100.1742）。其他机型、底包和 PE 组合需要独立验证。

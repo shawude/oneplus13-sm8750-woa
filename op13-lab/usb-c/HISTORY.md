@@ -1,0 +1,45 @@
+# USB-C 早期实验记录（C1–C5）
+
+本页保留当时的设备状态、配置差异和测试边界。当前版本的操作步骤、日志目录和双向通信结果见 [USB-C 指南](README.md)。
+
+## C1 至 C3 的硬件与驱动检查
+
+- `gen_sm8750_acpi.py` 和项目中的 DSDT 只有 `USB0 / ACPI\PNP0D10`，由 USBXHCI 管理。`OP13T001` 是 `TPL0` 触摸占位节点。U 盘由另一台设备枚举。项目的 `PlatformBootManager.c` 在 BDS 和 ExitBootServices 两处调用 `ForceDwc3HostMode`。当前源码还含后续版本的改动。这些文件无法逐字节还原 v43 源码。
+- 取自手机的 `op13_running.dtb` 包含 `snps,dwc3`、`dr_mode=otg`、`usb-role-switch`，另有 Qualcomm PHY 和 PMIC GLINK UCSI 节点。安卓硬件描述有双角色，不代表当前 PE 已经有完整的 Type-C 角色控制。
+- PE 已含微软的 `ufxsynopsys`、`genericusbfn` 和 `USBFunctionController` 类。缺 `ufx01000.sys`、`Services\Ufx01000`、`Control\Wdf\Kmdf\UFX`。两套系统默认都没有本实验的 `Control\USBFN` 配置。完整 ISO 文件名含 26300。取出的 UFX 本体是 ARM64 10.0.26100.1，微软签名通过，Synopsys 与 PE 的文件哈希一致。保留 PE 原版 GenericUsbFn，不混用两套不同版本的该文件。
+- C1 经手机手动确认后，实际读到 `U1 / UFX / 子设备无 / 37 / 0xC0000034`。即 PnP 已绑定 UFX，驱动进入 DriverEntry 时失败。仅凭该错误无法判断 PC 数据线是否正常。0xC0000034 为 STATUS_OBJECT_NAME_NOT_FOUND，并未直接给出对象名。
+- C2 的重点是按完整 ISO 的 SYSTEM 配置补回 **`HKLM\SYSTEM\CurrentControlSet\Control\Wdf\Kmdf\UFX\Versions\1\1` 的 `Service` 字符串值 `Ufx01000`**。只写入本轮 PE，回读通过再交给 PnP。值不匹配则停止。WDF 绑定缺项是目前最明确的解释，是否解决以 C2 上机结果为准。附带「恢复扩展坞」按钮，会先要求拔线再尝试重新绑定哈希一致的原装 `usbxhci.inf`，检查根集线器是否启动。
+- C2 实测显示 P3 服务 0x0000000D，发生在 KMDF 写入与 USB 角色切换之前。C1 运行后已存在服务，触发了此前未跑过的复用分支。原逻辑把查询失败和路径校验失败合成了 0xD。本机只读对照 Ufx01000、Ucx01000、UrsCx01000、USBXHCI、Wdf01000，传 512 KiB 时五次均报 1783，传 8192 字节时五次均能读取。C3 使用 [QueryServiceConfigW 文档规定的 8 KiB 上限](https://learn.microsoft.com/en-us/windows/win32/api/winsvc/nf-winsvc-queryserviceconfigw)，保留原始错误号，并区分 P3O 打开、P3Q 查询、P3T 类型、P3B 路径。当时 PC 端口 43 也未证明手机设备端已启动。
+- C3 在 U 盘上的名称为 USB直连-C3.exe，本地构建名为 C3.exe。使用同一微软 UFX、同一测试 INF 和签名目录。x64 实测同一只读函数正常，ARM64 已核对 91 个 PE 导入和 3 项资源。保留已归档的 C1、C2 和 C3，不重新签署旧包。
+- 没有改动固件、操作物理寄存器或强制 VBUS 供电。若 UFX 初始化通过但没有 Attach/Reset 事件，还需核对板级 PHY、CC、VBUS 和微软驱动需要的通知接口。两套 SYSTEM 均未见 `QcUsbFnSSFilter`。绝不以其他硬件 ID 代替本机设备，也不据此认定只缺一个过滤驱动。
+
+## C4 修复与验证范围
+
+2026-12-14，C3 的两次手机照片均显示 U1、UFX、子设备无、代码 0、KMDF 有、Ufx01000 与 Synopsys 开、Fn 停。第二次接线后仍未通过。C3 只按实例名前缀查子设备，服务状态也不能反映单个节点的启动状态。
+
+本地 ARM64 10.0.26100.1 `ufx01000.sys` 的 SHA-256 前缀为 `f8a4385e`。对照匹配的微软符号和该版本驱动，发现 C3 生成的 USBFN 有两处缺项。
+
+- `UfxRegistryDeviceRead` 在根键存在时先打开相对的 `Default`（RVA 42D94–42E18），失败进入清理分支。C4 在自有易失树补 `USBFN\Default`，填入设备版本 0100 和三个设备类属性 0，沿用根键的实验 VID、PID 和字符串。
+- 该版本会同时验证当前配置和名为 `Default` 的配置，且各自的 `InterfaceList` 需要至少一项（RVA 47770–477F8、47C4C–47C98）。C4 给 `Configurations\Default` 和 `Configurations\OP13Lab` 设置相同的单项 `GENERICUSBFN` 列表及 WinUSB 兼容描述符。保留 `IncludeDefaultCfg=0`，避免将两份列表合入同一配置。未改 SYS、INF、UEFI 或 USB 角色策略。
+- 首次创建后重新打开核对两棵树。已有 C1–C3 仅在项目标识、设备信息、所选配置、双零结束的多字符串和描述符逐字节匹配时才补两个都不存在的子键。遇到冲突就停止。已绑定旧 UFX 的同轮 PE 需要先恢复主机再切换。此时 C4 提示 P4R，不在运行中的 UFX 下修改配置。
+- C4 在切换前尝试打开仅本轮的 UFX 和 Synopsys 实时事件跟踪，只保留有限条诊断摘要。ETW 不可用时仍继续 USB 测试。U1 同时按 ACPI 控制器直属子节点的硬件 ID、兼容 ID 和服务名判断，区分驱动已绑定和节点已启动。日志写在 PE 的 X:，不经 USB 自动上传 ETW 数据。原测试 U 盘上的 `OP13\USB直连-C4.exe` 已与电脑构建逐字节核对。以上静态检查和离线模拟不能确认真机枚举或双向传输。
+
+## C5 修改与验证范围
+
+2026-12-19，仍用 v43、原测试 INF/CAT 和微软驱动。没有改分区、切换固件角色、加入常驻服务或向 PC 安装驱动。C4 的配置只有在项目标识、设备信息和描述符完整匹配时才能复用。
+
+- **U1**　保留 C4 两处 Default 配置。若等待约 3.6 秒后接口仍未出现，且确认绑定 UFX 的唯一控制器已启动、无问题码、查询成功、完全没有子设备，向该控制器发一次[异步重新枚举请求](https://learn.microsoft.com/windows/win32/api/cfgmgr32/nf-cfgmgr32-cm_reenumerate_devnode)。不会全机扫描或强制重装。R0 表示请求已受理，R 加其他值是 CM 返回码，-0 表示未触发。以实际子设备和应用接口为准。
+- **U3/U5**　参考[红魔 nxlink](https://github.com/devnotcc/nx789j-woa/blob/main/tools/nxlink/phone/nxlink.cs#L230-L271) 和本地 26100 的 UFX 符号，优先读 GET_CLASS_INFO_EX，遇到不支持的接口再用旧调用。控制请求成功且报告长度为零时，先前清空的输出缓冲区仍须含有效成对端点或合法事件。零填充、错向端点、同一个管道 ID、截短及未知事件均拒绝。实际数据收发始终检查长度。Attach 可能由驱动主动报告，不能证明电脑已识别手机。
+- **双向验证**　每帧固定 4095 字节。首行设备信息之后为 `usb_c5 round=0 echo=00000000 speed=2 events=134` 形式的状态，速率 1/2/3 分别对应 Full/High/Super，4 表示尚无速率，events 按事件枚举值置位。电脑发 21 字节的 `OP13-NEXT/1 XXXXXXXX\n`，手机只接受八位非零大写十六进制值，重新采样并回传递增的序号和校验值。随机回显用来确认本轮双向收发，不验证设备身份。默认两帧，电脑端 `--samples` 可选 2–20，第 3 帧起间隔 1 秒。只保存最后一帧。电脑仍接受旧版单帧，C5 手机必须使用新版电脑接收端。
+- **证据边界**　C3 的 U1 属于接口出现前的失败。U3/U5 兼容改动只作用于后续阶段。测试程序通过模拟 WinUSB 和 IOCTL 校验握手、异常及恢复路径，不代表本机 DWC3、CC、VBUS 或真实传输已经通过。
+
+## 参考资料
+
+- [微软设备端驱动](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-device-side-drivers-in-windows)
+- [USB 双角色栈](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-dual-role-driver-stack-architecture)
+- [USBFN 描述符配置](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-registry-settings-for-a-function-controller-driver)
+- [GenericUsbFn](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/user-mode-services-ufx)
+- [Type-C 控制器启动要求](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/function-controller-bringup-for-a-usb-type-c-system)
+- [代码 37](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/cm-prob-failed-driver-entry)
+- [NTSTATUS 对照](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55)
+- [私有测试编号](https://pid.codes/1209/0001/)
