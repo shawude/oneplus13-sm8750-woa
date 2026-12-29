@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5", "fwreturn", "dualrx", "primary", "plainrx", "twopool", "singlemac", "nearby")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5", "fwreturn", "dualrx", "primary", "plainrx", "twopool", "singlemac", "nearby", "station")
 
 
 def replace(text, old, new, count=1):
@@ -1761,6 +1761,128 @@ def band_counts(text):
 }''')
 
 
+def pe_join_board(text):
+    """Wire the optional kernel-only adapter port. No changes to the legacy service."""
+    marker='#include "PianoWcnIoctl.h"'
+    text=replace(text,marker,marker+r'''
+void Op13RadioInstall(PDRIVER_OBJECT,PDEVICE_OBJECT);
+void Op13RadioReceive(const uint8_t *,size_t);
+void Op13RadioPump(void);
+void Op13RadioClose(void);
+int op13_can_join(const struct nw_bss_info *);''')
+    text=replace(text,"    nw_wifi_set_events(&ev);",
+                 "    ev.rx = Op13RadioReceive;\n    nw_wifi_set_events(&ev);")
+    text=replace(text,"            int busy = nw_wifi_step();",
+                 "            int busy = nw_wifi_step();\n            Op13RadioPump();")
+    text=replace(text,"    g_worker_done = 1;",
+                 "    g_wifi_ready = 0;\n    Op13RadioClose();\n    g_worker_done = 1;")
+    text=replace(text,"        mj[IRP_MJ_CREATE] = WcnDispatchCreateClose;",
+                 "        Op13RadioInstall(DriverObject,g_wcn_dev);\n        mj[IRP_MJ_CREATE] = WcnDispatchCreateClose;")
+    # The legacy BSS reply has a reserved byte. Only the matching pinned
+    # client interprets this byte, and old drivers leave it zero.
+    text=replace(text,"                out->age_ms = bss.age_ms;",
+                 "                out->age_ms = bss.age_ms;\n                out->pad0 = op13_can_join(&bss) ? 1 : 0;")
+    a=text.index("        if (in_len >= sizeof(PianoWcnConnectReq))")
+    b=text.index("    } else if (code == PIANO_WCN_IOCTL(PIANO_WCN_METHOD_DISCONNECT))",a)
+    return text[:a]+r'''        st = STATUS_INVALID_PARAMETER;
+        if (buf && in_len == sizeof(PianoWcnConnectReq) && !out_len) {
+            const PianoWcnConnectReq *req = (const PianoWcnConnectReq *)buf;
+            if (req->ssid_len && req->ssid_len <= 32 && req->has_bssid == 1 &&
+                req->pass_len >= 8 && req->pass_len <= 63) {
+                int rc = nw_wifi_connect(req->ssid,req->ssid_len,req->bssid,req->pass,req->pass_len);
+                st = !rc ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+            }
+        }
+        if (buf && in_len) {
+            volatile uint8_t *bytes = (volatile uint8_t *)buf;
+            for (ULONG i=0; i<in_len && i<sizeof(PianoWcnConnectReq); ++i) bytes[i]=0;
+        }
+'''+text[b:]
+
+
+def pe_join_station(text):
+    """One explicit station request. The PE worker owns the active copy."""
+    text=replace(text,"static struct { int kind; u8 ssid[32];",r'''static void op13_forget(void *data, size_t len) {
+  volatile u8 *p = data;
+  while (len--) *p++ = 0;
+}
+static int op13_join_pending;
+static struct op13_request { int kind; u8 ssid[32];''')
+    start=text.index("static void start_connect(void) {")
+    # The upstream implementation closes the function on the final line.
+    end=text.index("send_auth();",start)+len("send_auth();")
+    end=text.index("}",end)+1
+    fn=text[start:end]
+    if "g_req.has_pass" not in fn or "C.state = NW_STA_AUTH" not in fn:
+        raise ValueError("Unexpected station request layout")
+    fn=replace(fn,"static void start_connect(void) {",
+                  "static void op13_start_request(const struct op13_request *request) {")
+    fn=fn.replace("g_req.","request->")
+    # Log only the radio state. Never place the selected BSSID in diagnostics.
+    a=fn.index('  lx_log(6, "wifi: connecting to ')
+    b=fn.index(");",a)+2
+    fn=fn[:a]+'  lx_log(6, "wifi: starting local association");'+fn[b:]
+    text=text[:start]+fn+r'''
+
+static void start_connect(void) {
+  struct op13_request request;
+  lock();
+  if (!op13_join_pending) { unlock(); return; }
+  request = g_req;
+  op13_forget(g_req.pass, sizeof(g_req.pass));
+  g_req.pass_len = g_req.has_pass = 0;
+  unlock();
+  op13_start_request(&request);
+  op13_forget(&request, sizeof(request));
+  lock(); op13_join_pending = 0; unlock();
+}'''+text[end:]
+    # Do not replace an in-flight station request with a background scan.
+    text=replace(text,"{ lock(); g_req.kind = REQ_SCAN;",
+        "{ lock(); if (op13_join_pending || g_req.kind != REQ_NONE) { unlock(); return -1; } g_req.kind = REQ_SCAN;")
+    a=text.index("int nw_wifi_connect(")
+    b=text.index("void nw_wifi_status_get(",a)
+    text=text[:a]+r'''int op13_can_join(const struct nw_bss_info *b) {
+  if (!b || !b->ssid_len || b->ssid_len>32 || b->ie_len>sizeof(b->ie) ||
+      !(b->caps & 0x10) || b->freq_mhz<2412 || b->freq_mhz>2462 ||
+      (b->freq_mhz-2412)%5) return 0;
+  return rsn_check(find_rsn(b->ie,b->ie_len))==0;
+}
+
+int nw_wifi_connect(const uint8_t *ssid, size_t len, const uint8_t *bssid, const char *pass, size_t plen) {
+  if (!ssid || !bssid || !len || len>32 || !pass || plen<8 || plen>63) return -1;
+  lock();
+  if (!g_vif || C.state!=NW_STA_IDLE || g_scan_running || g_connect_waits ||
+      op13_join_pending || g_req.kind!=REQ_NONE) { unlock(); return -1; }
+  int found=0;
+  for (int i=0;i<g_nbss;i++) {
+    const struct bss *b=&g_bss[i];
+    if (b->ssid_len!=len || memcmp(b->ssid,ssid,len) || memcmp(b->bssid,bssid,6)) continue;
+    if (!(b->caps & 0x10) || b->freq<2412 || b->freq>2462 || (b->freq-2412)%5 ||
+        rsn_check(find_rsn(b->ie,b->ie_len))) break;
+    found=1;break;
+  }
+  if (!found) { unlock(); return -1; }
+  op13_forget(&g_req,sizeof(g_req));
+  g_req.ssid_len=len; memcpy(g_req.ssid,ssid,len);
+  memcpy(g_req.bssid,bssid,6); g_req.has_bssid=1;
+  memcpy(g_req.pass,pass,plen); g_req.has_pass=1; g_req.pass_len=plen;
+  op13_join_pending=1; g_req.kind=REQ_CONNECT;
+  unlock();return 0;
+}
+void nw_wifi_disconnect(void) {
+  lock();
+  op13_forget(&g_req,sizeof(g_req));op13_join_pending=0;g_req.kind=REQ_DISCONNECT;
+  unlock();
+}
+'''+text[b:]
+    marker="  if (notify_lost) { C.state = NW_STA_IDLE;"
+    text=replace(text,marker,r'''  op13_forget(C.pmk,sizeof(C.pmk));
+  op13_forget(C.ptk,sizeof(C.ptk));
+  op13_forget(C.gtk,sizeof(C.gtk));
+'''+marker)
+    return text
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -1785,7 +1907,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+dst.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    nearby = profile == "nearby"
+    station = profile == "station"
+    nearby = station or profile == "nearby"
     singlemac = profile == "singlemac"
     twopool = profile == "twopool"
     plainrx = twopool or profile == "plainrx"
@@ -1818,8 +1941,10 @@ def stage(root, out, profile):
     def board(s):
         traced = trace_board(s, profile)
         if polling: traced = polled_board(traced)
-        return paired_board(traced) if paired else traced
+        if paired: traced = paired_board(traced)
+        return pe_join_board(traced) if station else traced
     edit(root / "PianoWcn7860.cpp", board)
+    if station: edit(ath / "src" / "nw_sta.c", pe_join_station)
     if macorder:
         def filter_source(s):
             s = first_filter_error(s)

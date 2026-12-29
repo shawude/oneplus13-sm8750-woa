@@ -52,6 +52,12 @@ def build(arch, source, tag=""):
     run(LLVM / "llvm-rc.exe", "/FO", "payload.res", "payload.rc", cwd=out)
     triple = "aarch64" if arch == "arm64" else "x86_64"
     opts = ["-DOP13_TEST"] if arch == "x64" else []
+    netlibs=[]
+    if tag==rel.TAG and rel.PROFILE.station:
+        from station_package import write_header
+        write_header(out)
+        opts+=["-DOP13_STATION=1","-DNTDDI_VERSION=0x0A00000C"]
+        netlibs=["setupapi.lib","newdev.lib","cfgmgr32.lib","iphlpapi.lib"]
     if tag==rel.TAG and rel.PROFILE.display250:
         opts+=["-DOP13_DISPLAY250=1"]
         if rel.PROFILE.nearby:
@@ -80,7 +86,7 @@ def build(arch, source, tag=""):
             "/machine:" + arch, "/timestamp:0", "/dynamicbase", "/nxcompat", "/opt:ref", "/opt:icf",
             "/libpath:" + str(SDK / "Lib" / VER / "um" / arch), "lab.obj", "payload.res", *extra,
             "kernel32.lib", "user32.lib", "gdi32.lib", "advapi32.lib", "winhttp.lib",
-            "bcrypt.lib", "/out:" + file, cwd=out)
+            "bcrypt.lib", *netlibs, "/out:" + file, cwd=out)
         if arch!="arm64" or tag!=rel.TAG:
             break
         with pefile.PE(str(out/file)) as pe:

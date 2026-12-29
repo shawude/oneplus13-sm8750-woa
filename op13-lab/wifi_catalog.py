@@ -10,6 +10,7 @@ class Profile(NamedTuple):
     return_on_failure: bool = True
     display250: bool = False
     nearby: bool = False
+    station: bool = False
 
 
 # Only explicit lab selections enable the private Wi-Fi test variants.
@@ -127,6 +128,10 @@ PROFILES = {
         "0b8916e6553dc90c56ecfffe10463785b106da1d384d63683950c36a8d318144",
         "567470f05db6997323247d0c3a7c5748f42e405dfec451b77fac3550a1bae496",
         "主接收队列 2.4 GHz 扫描和本机热点列表", stock=True, display250=True, nearby=True),
+    "Q33": Profile("station",
+        "1f97ee98dde0011c2149a5305f56dd862a58a88c14e2fe8c4e4e235b0fb98c5e",
+        "e43616354f6d1f1f892d3bf37ff796ec3a8d8499e929a35f14aaecdd51ace1c7",
+        "手机手动连接和 PE 网卡测试", stock=True, display250=True, nearby=True, station=True),
 }
 BY_DRIVER = {row.driver:tag for tag,row in PROFILES.items()}
 if len(BY_DRIVER)!=len(PROFILES):

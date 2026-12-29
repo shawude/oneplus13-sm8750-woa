@@ -1,6 +1,15 @@
 // Local WinPE diagnostic, not an installer. All driver writes stay in X:.
 #define WIN32_LEAN_AND_MEAN
+#ifdef OP13_STATION
+#include <winsock2.h>
+#endif
 #include <windows.h>
+#ifdef OP13_STATION
+#include <setupapi.h>
+#include <newdev.h>
+#include <cfgmgr32.h>
+#include <iphlpapi.h>
+#endif
 #include <winhttp.h>
 #include <bcrypt.h>
 #include "FileIdentity.h"
@@ -291,7 +300,7 @@ static void save(const char *step, DWORD seconds, DWORD err) {
 }
 
 
-static bool upload() {
+[[maybe_unused]] static bool upload() {
     HINTERNET h=WinHttpOpen(L"Op13Lab/1",WINHTTP_ACCESS_TYPE_NO_PROXY,nullptr,nullptr,0);
     if (!h) return false;
     WinHttpSetTimeouts(h,1200,1500,3000,3000);
@@ -345,6 +354,10 @@ static void finish() {
         SetWindowTextW(badge,readOnly?L"本次只读已有驱动，未加载 " LAB_TAG:L"ONEPLUS 13    /    " LAB_TAG L"    ·    X: 内存盘    ·    可用 USB 直连回传");
     } else SetWindowTextW(badge,L"ONEPLUS 13    /    " LAB_TAG L"    ·    正在回传电脑");
     PostMessageW(frame,doneMessage,0,0);
+#ifdef OP13_STATION
+    // A user may now join a network. Never start the legacy HTTP transfer.
+    return;
+#else
     for (int i=0; i<30 && IsWindow(frame); ++i) {
         if (upload()) {
             SetWindowTextW(badge,L"ONEPLUS 13    /    " LAB_TAG L"    ·    已回传电脑");
@@ -353,6 +366,7 @@ static void finish() {
         Sleep(3000);
     }
     if (IsWindow(frame) && folder[0]!='X') SetWindowTextW(badge,L"ONEPLUS 13    /    " LAB_TAG L"    ·    未连上电脑");
+#endif
 }
 // Firmware setup, status IOCTL and the flushed text log do not progress in
 // lockstep. In particular a stage-5 error can arrive before any HTT logs.
@@ -452,7 +466,11 @@ static DWORD WINAPI worker(void *) {
                           samples?L"RXDMA 161":L"RXDMA 选环",L"RXDMA 169"};
     if (startFailed) lstrcpyW(note,L"驱动初始化异常，已保留日志。");
     else if (partial) lstrcpyW(note,L"未等到完整记录。保持在 PE，稍后重新读取。");
+#ifdef OP13_STATION
+    else if (seen) lstrcpyW(note,L"可查看热点，手动连接兼容的 WPA2 个人网络。");
+#else
     else if (seen) lstrcpyW(note,L"已发现热点。本次只检查扫描，没有连接网络。");
+#endif
     else if (aborted) lstrcpyW(note,L"固件中止了扫描，不能按无热点处理。");
     else if (vdevFailed && st.last_err) lstrcpyW(note,L"WMI 创建无线接口失败。请拍下本屏。");
     else if (firstBlock) wsprintfW(note,L"首次进度不一致：第 %d 步 · %s",firstBlock,tags[firstBlock]);
@@ -475,6 +493,9 @@ static HWND label(const WCHAR *text, int y, int h, HFONT f) {
     SendMessageW(hWnd,WM_SETFONT,(WPARAM)f,TRUE);
     return hWnd;
 }
+#ifdef OP13_STATION
+#include "PeAdapter.h"
+#endif
 #ifdef OP13_NEARBY
 #include "WifiNearby.h"
 #endif
@@ -498,7 +519,16 @@ static LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             else {active=false; EnableWindow(action,TRUE); SetWindowTextW(action,L"重试");}
         }
         return 0;
+#ifdef OP13_STATION
+    case Nearby::Join::prepared: Nearby::Join::setupDone((DWORD)wp);return 0;
+    case WM_TIMER:
+        if(wp==Nearby::Join::timer){Nearby::Join::tick();return 0;}
+        break;
+#endif
     case WM_CLOSE:
+#ifdef OP13_STATION
+        if(Nearby::Join::mode!=Nearby::Join::Closed){Nearby::Join::command(40);return 0;}
+#endif
 #ifdef OP13_NEARBY
         if(Nearby::open){Nearby::toggle(false);return 0;}
 #endif
@@ -567,6 +597,31 @@ static LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     WCHAR name[40]={};
     GetWindowTextW(Nearby::names[0],name,40);
     if(lstrcmpW(name,L"OP13-LAB"))return 33;
+#ifdef OP13_STATION
+    const BYTE linklocal[]={169,254,17,1},home[]={192,168,5,1};
+    if(PeNet::usable(linklocal)||!PeNet::usable(home)||PeNet::verified()||PeNet::install()!=ERROR_BAD_ENVIRONMENT)return 41;
+    if(Nearby::items[0].canJoin || !Nearby::items[1].canJoin)return 42;
+    SendMessageW(frame,WM_COMMAND,30,0);
+    if(Nearby::Join::mode!=Nearby::Join::Closed)return 43;
+    SendMessageW(frame,WM_COMMAND,31,0);
+    if(Nearby::Join::mode!=Nearby::Join::Prompt)return 44;
+    if(!(GetWindowLongW(Nearby::Join::secret,GWL_STYLE)&ES_PASSWORD))return 45;
+    PianoWcnConnectReq testRequest={};
+    if(Nearby::Join::pack(Nearby::items[1],L"abcd",4,testRequest))return 46;
+    if(!Nearby::Join::pack(Nearby::items[1],L"模拟输入",4,testRequest)||testRequest.pass_len!=12||
+       testRequest.ssid_len!=8||testRequest.has_bssid!=1||testRequest.bssid[0]!=2)return 47;
+    SecureZeroMemory(&testRequest,sizeof(testRequest));
+    SetWindowTextW(Nearby::Join::secret,L"short");
+    SendMessageW(frame,WM_COMMAND,41,0);
+    if(Nearby::Join::mode!=Nearby::Join::Prompt)return 48;
+    SendMessageW(frame,WM_COMMAND,40,0);
+    if(Nearby::Join::mode!=Nearby::Join::Closed || GetWindowTextLengthW(Nearby::Join::secret))return 49;
+    SendMessageW(frame,WM_COMMAND,31,0);
+    Nearby::Join::mode=Nearby::Join::Preparing;
+    SendMessageW(frame,WM_CLOSE,0,0);
+    SendMessageW(frame,Nearby::Join::prepared,0,0);
+    if(Nearby::Join::mode!=Nearby::Join::Closed||!Nearby::open)return 50;
+#endif
     SendMessageW(frame,WM_COMMAND,4,0);
     SendMessageW(frame,WM_COMMAND,4,0);
     if(Nearby::page!=2 || IsWindowEnabled(Nearby::next))return 34;

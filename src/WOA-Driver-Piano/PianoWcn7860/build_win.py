@@ -113,13 +113,16 @@ def main():
     for entry in BOARD:
         f = BASE / entry
         flags = [*FLAGS, "-I", BASE, "-I", ATH / "include"]
-        if args.profile in ("polled","ordered","paired","windowed","credit","scanfill","modeack","wrppage","scanrings","scanfull","compact","postlast","pjzstock","ce2room","ringack","eachring","supply","reverse","destfirst","primed","macorder","upper5","fwreturn","dualrx","primary","plainrx","twopool","singlemac","nearby"):
+        if args.profile in ("polled","ordered","paired","windowed","credit","scanfill","modeack","wrppage","scanrings","scanfull","compact","postlast","pjzstock","ce2room","ringack","eachring","supply","reverse","destfirst","primed","macorder","upper5","fwreturn","dualrx","primary","plainrx","twopool","singlemac","nearby","station"):
             flags += ["-DOP13_RX_POLL=1"]
         if f.suffix == ".cpp":
             flags += ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics"]
         if f.name == "seh_wrap.c":
             flags += ["-fms-extensions"]
         jobs.append((edits.get(f, f), f.stem, flags))
+    if args.profile == "station":
+        from Op13Net import wdk
+        jobs.append((BASE / "Op13Net/RadioPort.c","RadioPort",wdk.flags()))
     if not set(edits.values()).issubset({job[0] for job in jobs}):
         sys.exit("Unexpected generated file outside the compile list")
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:

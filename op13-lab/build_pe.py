@@ -222,6 +222,12 @@ if errorlevel 1 (
             p.check_returncode()
         return p.stdout
 
+    if release.PROFILE.station:
+        check(opt.wifi_bench and opt.usb_c11 and opt.from_01, "Station is limited to the private PE 01 bench")
+        from station_package import stage as stage_network
+        additions,expected=stage_network(out)
+        commands.extend(additions)
+        extract.update(expected)
     if release.PROFILE.display250:
         check(opt.from_01, "Display settings require the checked PE 01")
         from pe_display import display_files
