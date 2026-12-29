@@ -94,7 +94,7 @@ $env:OP13_WIFI_BENCH = 'Q14'
 
 C11 的过滤驱动使用 Git 在临时副本中应用 [session-watch.patch](op13-lab/usb-c/session-watch.patch)，额外依赖 [SessionWatch.h](op13-lab/usb-c/SessionWatch.h)。请保留源目录中的 C8 基线文件。`build_link.py --tag C11` 会在生成签名包和复查输入清单时使用相同的临时副本流程，旧包的输入保持不变。
 
-示例复现 Q14 和 C9。请对照[联测清单](op13-lab/wifi_catalog.py)选定一行，在应用、PE 和差分三个阶段使用同一版本。要复测 2.4 GHz 扫描，配置名取 `primary`，驱动目录用 `q28-primary`，PE 目录用 `pe-bench-q28`，环境变量用 `Q28`。Q20 的 USB 选项是 `--usb-c10`，Q21 至 Q28 用 `--usb-c11`。选择 USB 程序与启用下一节的固件直连选项是两个独立步骤。
+示例复现 Q14 和 C9。请对照[联测清单](op13-lab/wifi_catalog.py)选定一行，在应用、PE 和差分三个阶段使用同一版本。要复测 2.4 GHz 扫描，配置名取 `primary`，驱动目录用 `q28-primary`，PE 目录用 `pe-bench-q28`，环境变量用 `Q28`。Q20 的 USB 选项是 `--usb-c10`，Q21 及后续联测用 `--usb-c11`。选择 USB 程序与启用下一节的固件直连选项是两个独立步骤。
 
 确认上一步成功后再生成差分。`make_ram_delta.py` 的默认目标是 `pe-ram-05`。做其他版本时，显式传入本轮的源镜像和输出目录，避免引用上一次的文件。
 
@@ -108,6 +108,19 @@ Remove-Item Env:OP13_WIFI_BENCH
 ### 单线直连的固件选项
 
 仅在专用联测中设置 `BLD_*_OP13_DIRECT_CABLE=1`。该选项同时要求 `OP13_RAM_PE=1`、`OP13_WIFI_BENCH=1`、`OP13_DRP_TEST=0`。它跳过引导管理器在 BDS 和 ExitBootServices 时两次强制设置 DWC3 主机模式的操作。WinPE 仍由本机程序核对触控和外设占用后切换驱动。测试时保持手机和电脑直连，不接扩展坞。
+
+### PE 显示缩放
+
+Q31 起的专用配置在清单中设置 `display250=True`。先用已校验的本地包准备 C11，再运行下列命令。脚本把带 DPI 读数的客户端放到单独的 `out/display250/C11/`，不会覆盖现有 C11。
+
+```powershell
+& $py .\op13-lab\usb-c\build_link.py --tag C11 --scaled
+& $py .\op13-lab\test_pe_display.py
+```
+
+在 `build_pe.py` 复核对应客户端哈希。使用 `--from-01 --wifi-bench --usb-c11` 构建时，[pe_display.py](op13-lab/pe_display.py) 调用系统的离线注册表库，只处理从本机 PE 01 提取的 DEFAULT 和 NTUSER.DAT 副本。在两个配置的 `Control Panel\Desktop` 下设置 `Win8DpiScaling=1` 与 `LogPixels=240`，再从新 WIM 读回验证。保留原始分辨率和方向。联测启动器会在 PE 内检查缩放，必要时调用该镜像自带且哈希匹配的 WinXShell。接收端显示系统 DPI、窗口 DPI 和程序使用的比例。数值含义见 [Windows 显示缩放设置](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/dpi-related-apis-and-registry-settings)和 [GetDpiForSystem](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdpiforsystem)。
+
+### 固件直连对照
 
 Q21c 与 Q21 使用同一份 PE 01 元数据和差分，仅固件选项不同。手机上的驱动名称仍显示 Q21。普通镜像与扩展坞版默认保持原有主机行为。源文件见 [dodge.dsc](src/Mu-Silicium/Platforms/OnePlus/dodgePkg/dodge.dsc) 和 [PlatformBootManager.c](src/Mu-Silicium/Silicon/Qualcomm/QcomPkg/Library/PlatformBootManagerLib/PlatformBootManager.c)。
 
