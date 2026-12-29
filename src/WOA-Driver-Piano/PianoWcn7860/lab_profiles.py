@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5", "fwreturn", "dualrx")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5", "fwreturn", "dualrx", "primary")
 
 
 def replace(text, old, new, count=1):
@@ -1605,6 +1605,26 @@ bool op13_scan_finished(struct ath12k_base *ab, bool aborted)
 }''')
 
 
+def primary_only(text, signature):
+    """Isolate MAC0 without moving MAC1's DMA storage or changing its IDs."""
+    return replace(op13_one_rx_path(text,signature),
+                   "if (ab->id.device == 0x110e && i != 1)",
+                   "if (ab->id.device == 0x110e && i != 0)")
+
+
+def primary_band(text):
+    """Use the same 2.4 GHz-only whitelist at selection and serialization."""
+    a=text.index(DUAL_ALLOWED)
+    mask=DUAL_ALLOWED[:DUAL_ALLOWED.index("\tif (f >= 5180")]+"\treturn 0;\n}\n\n"
+    mask=mask[mask.index("static u32 op13_channel_mask"):]
+    tail=text[a+len(DUAL_ALLOWED):]
+    if "rx_fill passive dual=1" in tail:
+        tail=replace(tail,"rx_fill passive dual=1","rx_fill passive mac=0")
+    else:
+        tail=replace(tail,"arg->num_chan > 20","arg->num_chan > 11")
+    return text[:a]+mask+tail
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -1629,7 +1649,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+dst.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    dualrx = profile == "dualrx"
+    primary = profile == "primary"
+    dualrx = primary or profile == "dualrx"
     fwreturn = dualrx or profile == "fwreturn"
     upper5 = fwreturn or profile == "upper5"
     macorder = upper5 or profile == "macorder"
@@ -1660,13 +1681,19 @@ def stage(root, out, profile):
         return paired_board(traced) if paired else traced
     edit(root / "PianoWcn7860.cpp", board)
     if macorder:
-        edit(src / "wifi7" / "dp_rx.c", lambda s: upper_filter_source(first_filter_error(s)) if upper5 and not dualrx else first_filter_error(s))
+        def filter_source(s):
+            s = first_filter_error(s)
+            if primary:
+                return primary_only(s, "int ath12k_dp_rxdma_ring_sel_config_qcc2072(")
+            return upper_filter_source(s) if upper5 and not dualrx else s
+        edit(src / "wifi7" / "dp_rx.c", filter_source)
     if wrppage:
         edit(src / "hal.c", lambda s: fw_return(page_wrp(s)) if fwreturn else page_wrp(s))
     if delayed:
         def mac(s):
             result = scan_progress(s) if scanfull else call_scan_rings(s) if scanrings else scan_refill(s)
             if postlast: result = observe_start(result)
+            if primary: return primary_band(dual_scan(result))
             if dualrx: return dual_scan(result)
             return upper_scan(result) if upper5 else result
         edit(src / "mac.c", mac)
@@ -1681,7 +1708,8 @@ def stage(root, out, profile):
             if ringack: result = wmi_echo(result)
             if eachring: result = trace_control_steps(result)
             if macorder: result = mac_cursors(result)
-            if dualrx: result = dual_wire(result)
+            if primary: result = primary_band(dual_wire(result))
+            elif dualrx: result = dual_wire(result)
             elif upper5: result = upper_scan_wire(result)
             return mac_slot_counts(result) if fwreturn else result
         edit(src / "wmi.c", wmi)
@@ -1718,6 +1746,7 @@ def stage(root, out, profile):
         if reverse and not macorder: traced = second_mac_first(traced)
         if destfirst: traced = prepare_status_first(traced)
         if primed: traced = prefill_supply(traced)
+        if primary: return primary_only(dual_setup(traced), "static int op13_mac_pairs(")
         if dualrx: return dual_setup(traced)
         return upper_setup_source(traced) if upper5 else traced
     edit(src / "dp_rx.c", rx)

@@ -105,6 +105,10 @@ PROFILES = {
         "c21602699658c08e89953a7aa9c0e08dd62ac353bcf4d0c37fc2223e39afd2cc",
         "40fef1558d9ed49c3655d7d371ad6e28ff7cb4ced46b2d8c8c9fdfdb7a420a24",
         "双频被动扫描并核对固件结束事件", stock=True),
+    "Q28": Profile("primary",
+        "e4b4cfbd66914f36b44e9c839217ace4ce6a35b09b7680d7d7b10d431cea9c16",
+        "983bc9e726dff6e912901e254ed88087952af2a11e6bc4850dd48723ec73a288",
+        "单独验证主 MAC 和 2.4 GHz 被动扫描", stock=True),
 }
 BY_DRIVER = {row.driver:tag for tag,row in PROFILES.items()}
 if len(BY_DRIVER)!=len(PROFILES):
