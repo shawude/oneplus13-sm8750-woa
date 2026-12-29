@@ -1,12 +1,15 @@
 """Windows-only build of the OP13 private USB-C link. Does not install any driver."""
 import argparse
+from contextlib import contextmanager
+import importlib.util
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import hashlib
 import os
 from pathlib import Path
 import shutil
 import subprocess as sp
 import struct
-import sys
 import pefile
 import re
 
@@ -48,11 +51,42 @@ def descriptors():
     prop=struct.pack("<IHHH",10+len(descriptor),0x100,5,1)+descriptor
     require(len(desc)==23 and len(compat)==40 and len(prop)==146,"Descriptor length")
     return desc,compat,prop
+@contextmanager
+def session_sources(tag):
+    # The signed C8-C10 packages pin the unchanged baseline files. Use a
+    # temporary source tree for the C11 progress counters, including when
+    # comparing all inputs against an already-signed C11 package.
+    if tag!="C11":
+        yield SRC
+        return
+    with TemporaryDirectory(prefix="op13-c11-") as td:
+        folder=Path(td)
+        for name in ("SessionState.h","SessionSignal.h","SessionFilter.c","build_session.py","SessionWatch.h"):
+            shutil.copyfile(SRC/name,folder/name)
+        sp.run(["git","apply","--no-index","--whitespace=error",
+                "--include=SessionFilter.c","--include=build_session.py","-"],
+               cwd=folder,input=(SRC/"session-watch.patch").read_bytes(),check=True)
+        yield folder
+
 def session_inputs(package):
-    files=[SRC/n for n in ("Op13Session.inf","SessionState.h","SessionSignal.h",
-                           "SessionFilter.c","build_session.py")]
-    files += [package/n for n in ("Op13Link.inf","Op13Link.cat","Op13Session.sys")]
-    return "".join(sha(f)+"  "+f.name+"\n" for f in files)
+    tag=package.parent.name
+    with session_sources(tag) as folder:
+        files=[SRC/"Op13Session.inf",folder/"SessionState.h",folder/"SessionSignal.h",
+               folder/"SessionFilter.c",folder/"build_session.py"]
+        if tag=="C11":
+            files.append(folder/"SessionWatch.h")
+        files += [package/n for n in ("Op13Link.inf","Op13Link.cat","Op13Session.sys")]
+        return "".join(sha(f)+"  "+f.name+"\n" for f in files)
+
+def build_filter(folder,session,cert):
+    with session_sources(folder.name) as src:
+        spec=importlib.util.spec_from_file_location("op13_session_build",src/"build_session.py")
+        compiler=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(compiler)
+        config=SimpleNamespace(SRC=src,WDK=WDK,WIN=WIN,VC=VC,CLANG=CLANG,
+                               VER=VER,OUT=OUT,require=require)
+        compiler.build(config,folder,session,cert)
+
 def prepare(folder,cert):
     package=folder/"package"
     package.mkdir(exist_ok=True)
@@ -67,8 +101,7 @@ def prepare(folder,cert):
     session=package/"Op13Session.sys"
     if cert:
         require(re.fullmatch(r'[A-Fa-f0-9]{40}',cert),"Bad test signer")
-        import build_session
-        build_session.build(sys.modules[__name__],folder,session,cert)
+        build_filter(folder,session,cert)
         inf.write_bytes(content)
         sp.run([WDK/"bin"/VER/"x86/Inf2Cat.exe",f"/driver:{package}","/os:10_GE_ARM64"],check=True)
         sp.run([sign,"sign","/fd","SHA256","/sha1",cert,cat],check=True)
@@ -84,8 +117,9 @@ def prepare(folder,cert):
     require(sha(OUT/"usb-pe/usbxhci.inf")==HOST_INF_HASH,"Wrong PE recovery INF")
     paths=[UFX,inf,cat,session]
     header=[f'#define APP_TAG L"{folder.name}"',f'#define DEV_GUID L"{DEV_GUID}"',
-            "#define OP13_SESSION_RETRY 1" if folder.name in ("C9","C10") else "",
-            "#define OP13_SESSION_GATE 1" if folder.name=="C10" else "",
+            "#define OP13_SESSION_RETRY 1" if folder.name in ("C9","C10","C11") else "",
+            "#define OP13_SESSION_GATE 1" if folder.name in ("C10","C11") else "",
+            "#define OP13_SESSION_WATCH 1" if folder.name=="C11" else "",
             f'static const GUID deviceGuid={pack_id(DEV_GUID)};',
             'static const BYTE synHash[32]={'+array(bytes.fromhex(SYN_HASH))+'};',
             'static const BYTE hostInfHash[32]={'+array(bytes.fromhex(HOST_INF_HASH))+'};',

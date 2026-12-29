@@ -104,10 +104,11 @@ def main():
     parser.add_argument("--aida64", action="store_true", help="Include local portable trial for the user's own device")
     parser.add_argument("--wifi-bench", action="store_true", help="Dedicated hands-free cable test in a new RAM PE copy")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--usb-c11",action="store_true",help="Collect phone-side session milestones in a Wi-Fi bench")
     mode.add_argument("--usb-c10",action="store_true",help="Use C10 in a dedicated Wi-Fi bench only")
     mode.add_argument("--usb-retry",action="store_true",help="Use the C9 session retry in an isolated Wi-Fi bench only")
     opt = parser.parse_args()
-    if (opt.usb_retry or opt.usb_c10) and not opt.wifi_bench:
+    if (opt.usb_retry or opt.usb_c10 or opt.usb_c11) and not opt.wifi_bench:
         parser.error("The selected USB test requires --wifi-bench")
     if opt.wifi_bench and (not opt.from_01 or not opt.name.startswith("pe-bench-")):
         parser.error("Use --from-01 --name pe-bench-<tag> for the isolated test")
@@ -125,6 +126,10 @@ def main():
         usb_tag="C10"
         usb=HERE/"out"/usb_tag/"C10.exe"
         usb_hash="4d3466290540aaebf1de2f05903aa6930e2e9463695731093a418941786258c8"
+    elif opt.usb_c11:
+        usb_tag="C11"
+        usb=HERE/"out"/usb_tag/"C11.exe"
+        usb_hash="804f7a57e76b56b1bc506fcffe90461f2ed54fd3aa3d76c9ed27de7377f4dd1b"
     usb_name=f"USB-{usb_tag}.exe"
     check(transfer.digest(usb)==usb_hash,"USB-C app checksum mismatch")
     original=WIM

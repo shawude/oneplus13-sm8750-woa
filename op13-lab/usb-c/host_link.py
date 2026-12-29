@@ -1,4 +1,4 @@
-"""Receive OP13 reports over WinUSB. Retain the complete C6-C10 sample series."""
+"""Receive OP13 reports over WinUSB. Retain the complete C6-C11 sample series."""
 import argparse
 import ctypes as c
 from ctypes import wintypes as w
@@ -35,7 +35,9 @@ C8 = re.compile(C6.pattern.replace(b"usb_c6 ",b"usb_c8 "))
 C9 = re.compile(C6.pattern.replace(b"usb_c6 ",b"usb_c9 ") + rb" retry=([0-4])")
 C10 = re.compile(C9.pattern.replace(b"usb_c9 ",b"usb_c10 ")+
                  rb" gate=([0-8]) seen=(0|[1-9]\d{0,3}) final=([0-9]|1[0-2]) changes=([013])")
-VERSIONS = {b"usb_c6":C6,b"usb_c7":C7,b"usb_c8":C8,b"usb_c9":C9,b"usb_c10":C10}
+C11 = re.compile(C10.pattern.replace(b"usb_c10 ",b"usb_c11 ")+
+                 rb" watch=(0|[1-9]\d{0,3}) delay=(0|[1-9]\d{0,5})")
+VERSIONS = {b"usb_c6":C6,b"usb_c7":C7,b"usb_c8":C8,b"usb_c9":C9,b"usb_c10":C10,b"usb_c11":C11}
 Q4 = re.compile(Q3.pattern.replace(b"wifi_q3 ",b"wifi_q4 "))
 MAX_SAMPLES = 20
 REPORT_LEN = 4095
@@ -67,7 +69,9 @@ def _decode_frame(data):
         if (index >= MAX_SAMPLES or speed > 255 or events > 0xffffffff or
                 (index == 0) != (echo == b"00000000")):
             raise ValueError("Invalid USB sample fields")
-        if version is C10:
+        if version is C11 and (int(m[12])>4095 or int(m[13])>120000):
+            raise ValueError("Invalid C11 device progress")
+        if version in (C10,C11):
             gate,seen,final,changes=map(int,m.group(8,9,10,11))
             if (seen & ~0x1ffe or (final and not seen & (1<<final)) or
                     (changes and (gate!=2 or not seen & (1<<6)))):
@@ -194,15 +198,24 @@ def wifi_info(body):
         name="旧包，不能计作新版实测"
     else: name="其他版本"
     info=f"X: 驱动文件 {digest[:8]}（{name}），{status}。"
-    if m.re in (C9,C10):
+    if m.re in (C9,C10,C11):
         retry=("未触发","已释放","已重新请求","已停止","已重新生效")[int(m[7])]
-        info+=f" {'C10' if m.re is C10 else 'C9'} 会话重试{retry}。"
-    if m.re is C10:
+        version=line.split(b" ",1)[0].removeprefix(b"usb_").decode("ascii").upper()
+        info+=f" {version} 会话重试{retry}。"
+    if m.re in (C10,C11):
         gate,seen,final,changes=map(int,m.group(8,9,10,11))
-        why=("未等到按钮确认","等待驱动","确认已生效","过滤服务未就绪","驱动状态未就绪",
+        why=("未等到按钮确认","等待驱动","已写入连接确认","过滤服务未就绪","驱动状态未就绪",
              "状态不允许启用","连接记录已变化","写入未完成","总线事件已到达")[gate]
         action={0:"未重新申请",1:"已发出释放请求",3:"已发出释放和重新申请请求"}[changes]
-        info+=f"\nC10 {why}，{action}，最后状态 S{final}，状态掩码 {seen:#x}。"
+        info+=f"\n{version} {why}，{action}，最后状态 S{final}，状态掩码 {seen:#x}。"
+    if m.re is C11:
+        flags,ms=map(int,m.group(12,13))
+        reached=[label for bit,label in enumerate((
+            "已准备","已进入 D0","定时器已运行","定时器已重复运行","已读到连接请求",
+            "读取失败","类型不符","长度不符","请求时间无效","会话信号已启用",
+            "已退出 D0","已尝试恢复")) if flags & (1<<bit)]
+        info+="\n驱动记录 "+("、".join(reached) if reached else "暂未读到")
+        info+=f"。确认到复位 {ms} 毫秒。" if ms else "。没有有效的确认到复位间隔。"
     for row in body.splitlines()[3:4]:
         app="Q3" if m.re is C6 else "Q4"
         q=(Q4 if app=="Q4" else Q3).fullmatch(row)
@@ -371,7 +384,7 @@ def listen(seconds,samples=2,include_uefi=False):
         firmware=uefi_link.Firmware()
         handled=None
         print("同时等 UEFI 和 WinPE。可先在高级工具里测 USB-C，也能直接进 02。",flush=True)
-    print(f"等待 OP13 USB-C 直连。C5 至 C10 校验 {samples} 帧，C1–C4 仅接收 1 帧。",flush=True)
+    print(f"等待 OP13 USB-C 直连。C5 至 C11 校验 {samples} 帧，C1–C4 仅接收 1 帧。",flush=True)
     if previous: print("起始 USB 状态（不作为新连接）：",previous,flush=True)
     error=""
     while time.monotonic()<end:
@@ -446,7 +459,7 @@ if __name__=="__main__":
     p.add_argument("--test",action="store_true")
     p.add_argument("--wait",type=int,default=300)
     p.add_argument("--samples",type=int,default=2,choices=range(2,MAX_SAMPLES+1),
-                   help="C5 至 C10 报告总帧数，旧版固定为 1 帧")
+                   help="C5 至 C11 报告总帧数，旧版固定为 1 帧")
     opt=p.parse_args()
     if not 1<=opt.wait<=7200: p.error("--wait 1..7200")
     try:

@@ -417,8 +417,14 @@ static SessionRetry retrySession;
 #ifdef OP13_SESSION_GATE
 #include "SessionGate.h"
 static SessionGate cableGate;
+#ifdef OP13_SESSION_WATCH
+#define OP13_PROTOCOL "usb_c11"
+#define OP13_RETRY_TEST " retry=0 gate=0 seen=0 final=0 changes=0 watch=0 delay=0"
+static DWORD lastProgress, confirmDelay;
+#else
 #define OP13_PROTOCOL "usb_c10"
 #define OP13_RETRY_TEST " retry=0 gate=0 seen=0 final=0 changes=0"
+#endif
 #else
 #define OP13_PROTOCOL "usb_c9"
 #define OP13_RETRY_TEST " retry=0"
@@ -442,6 +448,9 @@ static void packet(const char *s,DWORD round,DWORD echo,DWORD speed,DWORD events
 #ifdef OP13_SESSION_GATE
     n+=wsprintfA((char*)tx+n," gate=%u seen=%u final=%u changes=%u",
                  cableGate.phase,cableGate.seen,cableGate.latest,cableGate.changes);
+#ifdef OP13_SESSION_WATCH
+    n+=wsprintfA((char*)tx+n," watch=%u delay=%u",lastProgress,confirmDelay);
+#endif
 #endif
     tx[n++]='\n';
     if(snapshotValid(currentWifi)){
@@ -677,6 +686,9 @@ static bool listen(HANDLE h){
 #endif
 #ifdef OP13_SESSION_GATE
     cableGate.begin();
+#ifdef OP13_SESSION_WATCH
+    lastProgress=0;confirmDelay=0;
+#endif
 #endif
     DWORD got=0;
     if(!readPipes(h))return false;
@@ -716,6 +728,13 @@ static bool listen(HANDLE h){
             if(!confirmed)show(L"U5 · 已收到 Attach",L"用数据线直连电脑后，点下方「已连电脑」。\r\n不要接扩展坞、充电器或其他手机。",L"手机端已就绪，正在等电脑发出 USB 复位。");
         }
         if(last==UsbfnEventReset){
+#ifdef OP13_SESSION_WATCH
+            if(!confirmDelay && cableGate.requested){
+                ULONGLONG t=GetTickCount64();
+                if(t>cableGate.requested && t-cableGate.requested<=OP13_LEASE_MS)
+                    confirmDelay=(DWORD)(t-cableGate.requested);
+            }
+#endif
             connectionOffer(false);
             speed=event.u.BusSpeed;
             if(speed<UsbfnBusSpeedFull||speed>=UsbfnBusSpeedMaximum)return fail(L"U5S · 不支持的速率",speed);
@@ -726,6 +745,11 @@ static bool listen(HANDLE h){
             return fail(L"U5 · 意外控制请求",event.u.SetupPacket.bRequest);
         }
         if(last==UsbfnEventConfigured){
+#ifdef OP13_SESSION_WATCH
+            lastProgress=readProgress();
+            logline(L"session milestones",lastProgress);
+            logline(L"confirm to reset ms",confirmDelay);
+#endif
             if(!selectPipes(speed))return fail(L"U5P · 当前速率无有效收发端点",speed);
             return exchange(h,speed,events);
         }

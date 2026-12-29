@@ -14,6 +14,14 @@ static DWORD sessionStatus(){
        &&n==sizeof(state))return state;
     return 0;
 }
+#ifdef OP13_SESSION_WATCH
+static DWORD readProgress(){
+    DWORD flags=0,n=sizeof(flags);
+    if(!sessionKey || RegGetValueW(sessionKey,nullptr,L"Progress",RRF_RT_REG_DWORD,nullptr,&flags,&n)
+       || n!=sizeof(flags) || (flags&~4095u))return 0;
+    return flags;
+}
+#endif
 static bool sessionTime(ULONGLONG ms){
     return sessionKey&&!RegSetValueExW(sessionKey,L"ConnectedAt",0,REG_QWORD,
                                      (const BYTE*)&ms,sizeof(ms));
@@ -36,6 +44,9 @@ static bool prepareSession(bool switching){
     if(!sessionTime(0))return false;
     if(switching){
         DWORD none=0;
+#ifdef OP13_SESSION_WATCH
+        if(RegSetValueExW(sessionKey,L"Progress",0,REG_DWORD,(const BYTE*)&none,sizeof(none)))return false;
+#endif
         if(RegSetValueExW(sessionKey,L"State",0,REG_DWORD,(const BYTE*)&none,sizeof(none)))return false;
     }
     return true;

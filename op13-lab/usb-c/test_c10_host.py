@@ -33,7 +33,7 @@ class Host10(unittest.TestCase):
     def test_history(self):
         result=h.wifi_info(h.parse(frame()))
         self.assertIn("C10",result)
-        self.assertIn("确认已生效",result)
+        self.assertIn("已写入连接确认",result)
         self.assertIn("S6",result)
         self.assertIn("Q5",result)
         self.assertIn("过滤服务未就绪",h.wifi_info(h.parse(frame(state=b"3",details=b"gate=3 seen=0 final=0 changes=0"))))

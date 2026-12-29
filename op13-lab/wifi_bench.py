@@ -6,7 +6,7 @@ import hashlib
 import build as b
 
 def smoke_files(out, original, wimlib, release, usb_tag, usb, usb_hash):
-    if usb_tag not in ("C8","C9","C10") or hashlib.sha256(usb.read_bytes()).hexdigest()!=usb_hash:
+    if usb_tag not in ("C8","C9","C10","C11") or hashlib.sha256(usb.read_bytes()).hexdigest()!=usb_hash:
         raise ValueError("Unexpected USB application")
     sdk=b.SDK
     inc=sdk/"Include"/b.VER

@@ -1,0 +1,110 @@
+diff --git a/SessionFilter.c b/SessionFilter.c
+index dd04492..a73a907 100644
+--- a/SessionFilter.c
++++ b/SessionFilter.c
+@@ -17,6 +17,9 @@ static void Op13Write(void *io,unsigned offset,unsigned value) {
+     WRITE_REGISTER_ULONG((volatile ULONG *)((UCHAR *)io+offset),value);
+ }
+ #include "SessionSignal.h"
++#ifdef OP13_SESSION_WATCH
++#include "SessionWatch.h"
++#endif
+
+ typedef struct {
+     WDFTIMER Timer;
+@@ -25,6 +28,9 @@ typedef struct {
+     PVOID Base;
+     OP13_SIGNAL Signal;
+     ULONG Last;
++#ifdef OP13_SESSION_WATCH
++    unsigned Ticks, Seen;
++#endif
+     BOOLEAN D0,Removed;
+ } SESSION;
+ WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(SESSION,Session)
+@@ -38,6 +44,17 @@ EVT_WDF_DEVICE_D0_EXIT Leave;
+ EVT_WDF_DEVICE_SURPRISE_REMOVAL Removed;
+ EVT_WDF_TIMER Poll;
+
++#ifdef OP13_SESSION_WATCH
++// Under the same passive-level lock as Poll. A progress update can fail
++// without granting, prolonging or changing a session.
++static void Observe(SESSION *s,unsigned marks) {
++    unsigned next=s->Seen|marks;
++    if(!s->Key || next==s->Seen)return;
++    UNICODE_STRING name;
++    RtlInitUnicodeString(&name,L"Progress");
++    if(NT_SUCCESS(WdfRegistryAssignULong(s->Key,&name,next)))s->Seen=next;
++}
++#endif
+ static void Publish(SESSION *s,ULONG state) {
+     UNICODE_STRING name;RtlInitUnicodeString(&name,L"State");
+     if(s->Key && s->Last!=state && NT_SUCCESS(WdfRegistryAssignULong(s->Key,&name,state)))
+@@ -47,8 +64,12 @@ static ULONGLONG Requested(SESSION *s) {
+     UNICODE_STRING name;RtlInitUnicodeString(&name,L"ConnectedAt");
+     ULONG bytes=0,type=0;
+     ULONGLONG stamp=0;
+-    if(!s->Key || !NT_SUCCESS(WdfRegistryQueryValue(s->Key,&name,sizeof(stamp),
+-          &stamp,&bytes,&type)) || type!=REG_QWORD || bytes!=sizeof(stamp))return 0;
++    if(!s->Key)return 0;
++    NTSTATUS rc=WdfRegistryQueryValue(s->Key,&name,sizeof(stamp),&stamp,&bytes,&type);
++#ifdef OP13_SESSION_WATCH
++    Observe(s,Op13RequestMark(NT_SUCCESS(rc),type==REG_QWORD,bytes,stamp));
++#endif
++    if(!NT_SUCCESS(rc) || type!=REG_QWORD || bytes!=sizeof(stamp))return 0;
+     return stamp;
+ }
+ static BOOLEAN InLab(SESSION *s) {
+@@ -88,6 +109,10 @@ NTSTATUS Prepare(WDFDEVICE dev,WDFCMRESLIST raw,WDFCMRESLIST translated) {
+     }
+     if(memories==1 && start.QuadPart==OP13_DWC_BASE)
+         s->Base=MmMapIoSpaceEx(start,OP13_DWC_SIZE,PAGE_READWRITE|PAGE_NOCACHE);
++#ifdef OP13_SESSION_WATCH
++    s->Ticks=0;s->Seen=0;
++    Observe(s,WatchPrepared);
++#endif
+     Publish(s,s->Base?SignalIdle:SignalNoResource);
+     return STATUS_SUCCESS;
+ }
+@@ -98,6 +123,9 @@ VOID Poll(WDFTIMER timer) {
+         ULONGLONG stamp=Requested(s);
+         unsigned r=Op13Tick(&s->Signal,s->Base,KeQueryInterruptTime()/10000ull,stamp);
+         Publish(s,r);
++#ifdef OP13_SESSION_WATCH
++        Observe(s,Op13TimerMark(&s->Ticks,r));
++#endif
+         WdfTimerStart(timer,WDF_REL_TIMEOUT_IN_MS(150));
+     }
+     WdfWaitLockRelease(s->Lock);
+@@ -108,6 +136,9 @@ NTSTATUS Enter(WDFDEVICE dev,WDF_POWER_DEVICE_STATE old) {
+     WdfWaitLockAcquire(s->Lock,NULL);
+     if(!s->Removed && s->Base && s->Key){
+         s->D0=TRUE;
++#ifdef OP13_SESSION_WATCH
++        Observe(s,WatchEntered);
++#endif
+         WdfTimerStart(s->Timer,WDF_REL_TIMEOUT_IN_MS(100));
+     }
+     WdfWaitLockRelease(s->Lock);
+@@ -128,6 +159,9 @@ NTSTATUS Leave(WDFDEVICE dev,WDF_POWER_DEVICE_STATE next) {
+     if(!s->Removed && s->Base){
+         unsigned r=Op13Release(&s->Signal,s->Base);
+         Publish(s,r==SignalRestoreError?r:SignalPowerDown);
++#ifdef OP13_SESSION_WATCH
++        Observe(s,WatchSleep);
++#endif
+     }
+     WdfWaitLockRelease(s->Lock);
+     WdfTimerStop(s->Timer,TRUE);
+diff --git a/build_session.py b/build_session.py
+index bf25842..6bca026 100644
+--- a/build_session.py
++++ b/build_session.py
+@@ -13,6 +13,7 @@ def build(b, root, sys, cert=None):
+           b.WIN/'Include'/b.VER/'ucrt', b.WIN/'Include'/b.VER/'shared']
+     flags=[flag for d in dirs for flag in ("-isystem",d)]
+     root=Path(root)
++    if root.name=="C11": flags.append("-DOP13_SESSION_WATCH")
+     sp.run([b.CLANG/'clang.exe','--target=aarch64-pc-windows-msvc','-std=c11','-fms-extensions',
+             '-fms-compatibility','-ffreestanding','-mgeneral-regs-only','-mstrict-align',
+             '-O2','-Wall','-Werror','-Wno-unknown-pragmas','-Wno-microsoft-anon-tag',
