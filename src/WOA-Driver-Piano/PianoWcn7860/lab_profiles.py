@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5", "fwreturn")
 
 
 def replace(text, old, new, count=1):
@@ -1412,6 +1412,62 @@ def upper_scan_wire(text):
     return text[:first]+fn+text[last:]
 
 
+def fw_return(text):
+    """Only the single-radio, receive-only PE experiment uses FW returns."""
+    marker = 'int ath12k_hal_srng_init(struct ath12k_base *ab)'
+    helper = r'''/* The PE worker owns a single radio. Preserve the original read-only
+ * table and its cookie conversion mask. Do not affect other chip IDs. */
+static struct ath12k_hw_hal_params op13_passive_hal;
+static void op13_select_return_path(struct ath12k_base *ab)
+{
+	const struct ath12k_hw_hal_params *defaults = ab->hal.hal_params;
+	if (ab->id.device != 0x110e || ab->hw_rev != ATH12K_HW_QCC2072_HW10 ||
+	    !defaults || defaults->rx_buf_rbm != HAL_RX_BUF_RBM_SW1_BM)
+		return;
+	op13_passive_hal = *defaults;
+	op13_passive_hal.rx_buf_rbm = HAL_RX_BUF_RBM_FW_BM;
+	ab->hal.hal_params = &op13_passive_hal;
+}
+
+'''
+    text=replace(text, marker, helper+marker)
+    start=text.index(marker)
+    end=text.index("\n}",start)
+    return text[:start]+replace(text[start:end],'\tret = hal->ops->create_srng_config(hal);',
+                               '\top13_select_return_path(ab);\n\tret = hal->ops->create_srng_config(hal);')+text[end:]
+
+
+def mac_slot_counts(text):
+    """Count occupied address slots in known 512-entry rings; never follow addresses."""
+    marker = "static int op13_get_mac_cursors("
+    helper = r'''static int op13_occupied(struct hal_srng *s, u32 id)
+{
+	if (!s || !s->initialized || s->ring_id != id || (id != 160 && id != 161 && id != 169) ||
+	    s->ring_dir != HAL_SRNG_DIR_SRC || !(s->flags & HAL_SRNG_FLAGS_LMAC_RING) ||
+	    s->num_entries != 512 || s->entry_size != 2 || s->ring_size != 1024 ||
+	    !s->ring_base_vaddr)
+		return -1;
+	dma_rmb();
+	int n = 0;
+	for (u32 j = 0; j < 1024; j += 2)
+		if (READ_ONCE(s->ring_base_vaddr[j]))
+			n++;
+	return n;
+}
+
+'''
+    text=replace(text,marker,helper+marker)
+    mark='\t\t\t    point, ok, h0, t0, h1, t1);'
+    return replace(text,mark,mark+r'''
+		if ((point == 4 || point == 2) && ok && ab->hal.hal_params) {
+			int pool=op13_occupied(&ab->hal.srng_list[160],160);
+			int m0=op13_occupied(&ab->hal.srng_list[i],i);
+			int m1=op13_occupied(&ab->hal.srng_list[j],j);
+			ath12k_info(ab, "rx_fill slots rbm=%u pool=%d m0=%d m1=%d\n",
+				    ab->hal.hal_params->rx_buf_rbm, pool, m0, m1);
+		}''')
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -1436,7 +1492,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+dst.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    upper5 = profile == "upper5"
+    fwreturn = profile == "fwreturn"
+    upper5 = fwreturn or profile == "upper5"
     macorder = upper5 or profile == "macorder"
     primed = macorder or profile == "primed"
     destfirst = primed or profile == "destfirst"
@@ -1467,7 +1524,7 @@ def stage(root, out, profile):
     if macorder:
         edit(src / "wifi7" / "dp_rx.c", lambda s: upper_filter_source(first_filter_error(s)) if upper5 else first_filter_error(s))
     if wrppage:
-        edit(src / "hal.c", page_wrp)
+        edit(src / "hal.c", lambda s: fw_return(page_wrp(s)) if fwreturn else page_wrp(s))
     if delayed:
         def mac(s):
             result = scan_progress(s) if scanfull else call_scan_rings(s) if scanrings else scan_refill(s)
@@ -1485,7 +1542,8 @@ def stage(root, out, profile):
             if ringack: result = wmi_echo(result)
             if eachring: result = trace_control_steps(result)
             if macorder: result = mac_cursors(result)
-            return upper_scan_wire(result) if upper5 else result
+            if upper5: result = upper_scan_wire(result)
+            return mac_slot_counts(result) if fwreturn else result
         edit(src / "wmi.c", wmi)
     if ordered:
         edit(ath / "src" / "nw_mac80211.c", defer_station)

@@ -97,6 +97,10 @@ PROFILES = {
         "5bf3612a0f845b6ab9ec149d48947a8d4b8978c3e089f91e1bb3fb6ccaf90924",
         "33b9f7a0a8b3c166bfcaba6b7da07412f9adfee3ee1c25a2a85c74617af9b349",
         "仅用第二条 MAC 路径被动扫描高频段", stock=True),
+    "Q26": Profile("fwreturn",
+        "2457fad9494e19a0aafff6a5dfed699614aa0601f50cc186eeaae08b10c20a9d",
+        "cfebbfb270325a14ddf29f505cc8653d4400df97a4d12947e4816014a7698c8e",
+        "被动监听并核对固件缓冲区回收", stock=True),
 }
 BY_DRIVER = {row.driver:tag for tag,row in PROFILES.items()}
 if len(BY_DRIVER)!=len(PROFILES):
