@@ -3,7 +3,7 @@ from pathlib import Path
 import hashlib
 
 ROOT = Path(__file__).resolve().parent
-STOCK_TAGS = {"Q16"}
+STOCK_TAGS = {"Q16", "Q17"}
 # Hashes of the seven files on the PJZ110 used in the controlled test.
 # No binaries or device-specific WLAN identity data belong in this tree.
 STOCK = {

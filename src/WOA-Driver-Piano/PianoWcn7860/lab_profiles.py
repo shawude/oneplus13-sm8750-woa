@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room")
 
 
 def replace(text, old, new, count=1):
@@ -760,6 +760,67 @@ def observe_start(text):
 	}""")
 
 
+def ce_reply_space(text):
+    """Give Peach CE2 room for a full inbound HTC frame, never enlarge TX."""
+    site = "static int ath12k_ce_rx_buf_enqueue_pipe("
+    text = replace(text,site,r'''static unsigned int op13_rx_room(struct ath12k_base *ab, int id,
+				 const struct ce_attr *attr)
+{
+	if (ab->id.device == 0x110e && id == 2 && !attr->src_nentries &&
+	    attr->dest_nentries == 64 && attr->src_sz_max == 2048 && attr->recv_cb)
+		return ATH12K_HTC_MAX_LEN;
+	return attr->src_sz_max;
+}
+
+static unsigned int op13_peak_rx, op13_dropped_rx;
+void op13_rx_counters(unsigned int *peak, unsigned int *dropped)
+{
+	*peak = op13_peak_rx;
+	*dropped = op13_dropped_rx;
+}
+
+''' + site)
+    text = replace(text,'params.max_buffer_len = ab->hw_params->host_ce_config[ce_id].src_sz_max;',
+                   'params.max_buffer_len = op13_rx_room(ab, ce_id, &ab->hw_params->host_ce_config[ce_id]);')
+    text = replace(text,'pipe->buf_sz = attr->src_sz_max;',r'''pipe->buf_sz = op13_rx_room(ab, i, attr);
+		if (i == 2)
+			op13_peak_rx = op13_dropped_rx = 0;''')
+    marker='\t\tif (unlikely(max_nbytes < nbytes || nbytes == 0)) {'
+    return replace(text,marker,r'''		if (pipe->pipe_num == 2) {
+			if (nbytes > op13_peak_rx)
+				op13_peak_rx = nbytes;
+			if (max_nbytes < nbytes || !nbytes)
+				++op13_dropped_rx;
+		}
+''' + marker)
+
+
+def scan_io(text):
+    """Only report counters sampled from existing rings, no payloads."""
+    marker = '\t\t    op13_evt.mgmt);'
+    return replace(text,marker,marker+r'''
+	extern void op13_rx_counters(unsigned int *, unsigned int *);
+	unsigned peak, dropped;
+	op13_rx_counters(&peak, &dropped);
+	u32 write = ~0U, read = ~0U, rxhead = ~0U, rxtail = ~0U;
+	struct ath12k_ce_ring *w = ab->ce.ce_pipe[3].src_ring;
+	dma_rmb();
+	if (w && w->hal_ring_id < ARRAY_SIZE(ab->hal.srng_list)) {
+		struct hal_srng *tx = &ab->hal.srng_list[w->hal_ring_id];
+		if (tx->initialized && tx->ring_dir == HAL_SRNG_DIR_SRC && tx->u.src_ring.tp_addr) {
+			write = tx->u.src_ring.hp;
+			read = READ_ONCE(*tx->u.src_ring.tp_addr);
+		}
+	}
+	struct hal_srng *rx = &ab->hal.srng_list[HAL_SRNG_SW2RXDMA_BUF0];
+	if (rx->initialized && rx->ring_dir == HAL_SRNG_DIR_SRC && rx->u.src_ring.tp_addr) {
+		rxhead = rx->u.src_ring.hp;
+		rxtail = READ_ONCE(*rx->u.src_ring.tp_addr);
+	}
+	ath12k_info(ab, "rx_fill io_pt=%d ce3=%u/%u refill=%u/%u room=%u peak=%u badlen=%u\n",
+		    point, write, read, rxhead, rxtail, ab->ce.ce_pipe[2].buf_sz, peak, dropped);''')
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -783,7 +844,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+f.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    pjzstock = profile == "pjzstock"
+    ce2room = profile == "ce2room"
+    pjzstock = ce2room or profile == "pjzstock"
     postlast = pjzstock or profile == "postlast"
     compact = postlast or profile == "compact"
     scanfull = compact or profile == "scanfull"
@@ -809,11 +871,14 @@ def stage(root, out, profile):
             result = scan_progress(s) if scanfull else call_scan_rings(s) if scanrings else scan_refill(s)
             return observe_start(result) if postlast else result
         edit(src / "mac.c", mac)
+    if ce2room:
+        edit(src / "ce.c", ce_reply_space)
     if credit:
         def wmi(s):
             result = drain_wmi(s)
             if modeack: result = mode_response(result)
-            return scan_events(result) if scanfull else result
+            if scanfull: result = scan_events(result)
+            return scan_io(result) if ce2room else result
         edit(src / "wmi.c", wmi)
     if ordered:
         edit(ath / "src" / "nw_mac80211.c", defer_station)

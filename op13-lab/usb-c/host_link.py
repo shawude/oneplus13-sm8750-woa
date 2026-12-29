@@ -121,6 +121,48 @@ def persist_series(frames, folder):
             raise OSError(f"第 {index} 帧回读不一致")
     print("已逐帧保存并核对",series,flush=True)
 
+def scan_detail(rows):
+    """Describe one failed attempt using only records available in this frame."""
+    samples=[]
+    for row in rows:
+        if row.startswith(b"rx_fill scan_pt=0 "):
+            samples=[]
+        if row.startswith(b"rx_fill "):
+            samples.append(row)
+    submit=None
+    stalled=None
+    start=None
+    for row in samples:
+        m=re.fullmatch(rb"rx_fill stalled=([0-9]{1,3}) sel=([01]) hp=([0-9]{1,9}) tp=([0-9]{1,9})",row)
+        if m and m[3]!=m[4]:
+            stalled=m
+        m=re.fullmatch(rb"rx_fill scan_submit rc=(-?[0-9]{1,10}) cr=-?[0-9]{1,6}",row)
+        if m:
+            submit=int(m[1])
+        m=re.fullmatch(rb"rx_fill scan_pt=2 rc=([01]) cr=-?[0-9]+ ce2=\d+/\d+ ev=\d+ last=[0-9a-fA-F]+ "
+                       rb"raw=(\d+) bad=(\d+) other=(\d+) map=(\d+) mask=[0-9a-fA-F]+ reason=\d+ mgmt=\d+",row)
+        if m:
+            start=tuple(map(int,m.groups()))
+    if stalled and submit is None and start is None:
+        ring,sel,head,tail=map(int,stalled.groups())
+        part="过滤器" if sel else "队列"
+        return f"等待{part} {ring} 配置超时，CE4 为 {head}/{tail}。本帧未见扫描提交记录。"
+    if stalled or submit is None:
+        return ""
+    if submit:
+        return f"提交扫描请求失败，返回 {submit}。"
+    if start is None:
+        return "扫描请求已提交，本帧没有启动确认记录。"
+    ack,raw,bad,other,mapped=start
+    if bad+other+mapped!=raw:
+        return ""
+    if not ack and not raw:
+        return "扫描请求已提交，等待启动时没有收到扫描事件。"
+    if not ack:
+        return f"启动未确认。收到 {raw} 个扫描事件，解析失败 {bad} 个，接口未匹配 {other} 个。"
+    return "已收到扫描启动确认，请检查后续完成状态。"
+
+
 def wifi_info(body):
     line=body.splitlines()[2]
     m=C9.fullmatch(line) or C8.fullmatch(line) or C7.fullmatch(line) or C6.fullmatch(line)
@@ -129,6 +171,8 @@ def wifi_info(body):
     digest=m[5].decode()
     status="服务运行中" if m[6]==b"1" else "未确认服务在运行"
     if digest=="unknown": name="未读到 Wi-Fi 驱动文件，可单独验证 USB"
+    elif digest=="415ba4067d2fccb058723890b7cd5f5b4c408c468a40433ed562d7e44429833b":
+        name="Q17 核对控制回复长度和三条队列进度"
     elif digest=="5b03b305984f6c7c575b256f483e426e4cd83fe104d93f1b15516f61be0bb70a":
         name="Q16 本机原版板级配置和规则库"
     elif digest=="40f898d1ec2ae767537fc2d23c6ab7ea735cc31695587f21aca7da9006149591":
@@ -184,7 +228,11 @@ def wifi_info(body):
         if digest=="44b7786776f354777c1113dc1e120cb9bac9edf7b2962b8ff85e6520081a99bf": app="Q14"
         if digest=="40f898d1ec2ae767537fc2d23c6ab7ea735cc31695587f21aca7da9006149591": app="Q15"
         if digest=="5b03b305984f6c7c575b256f483e426e4cd83fe104d93f1b15516f61be0bb70a": app="Q16"
+        if digest=="415ba4067d2fccb058723890b7cd5f5b4c408c468a40433ed562d7e44429833b": app="Q17"
         info+=f"\n{app} {start}，{verdict}。阶段 {stage}，扫描 {scans} 次，热点 {count}，错误 {err}，Win32 {code}。"
+        if source==1 and state in (2,4) and not code:
+            detail=scan_detail(body.splitlines()[4:-1])
+            if detail: info+="\n"+detail
     return info
 
 P=c.POINTER
