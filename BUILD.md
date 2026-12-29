@@ -79,6 +79,8 @@ $cert = $env:OP13_SIGN_SHA1
 3. `build.py` 的 x64 自测使用 `lan-debug/reports/` 下的本地回放样本。ARM64 程序还依赖本机固件。缺少这些文件时，应先补齐本地输入。不要用空样本替代，也不要绕过文件校验。
 4. 复核应用内嵌驱动、资源、ARM64 导入与程序哈希。在本地清单同步应用哈希、接收端的驱动识别项和 C9 程序哈希。C8 包沿用 `transfer.py` 的配置。C9 用 `--usb-retry` 显式选择，未启用时仍打包 C8。
 
+Q16 `pjzstock` 对照 Q15 测试原机文件。`op13-lab/out/pjz110-local/peach/` 需要本机的 `bdwlan.elf` 和 `regdb.bin`，其余五个沿用 `lan-debug/peach/` 下与原机一致的文件。[输入清单](op13-lab/peach_inputs.py) 对七个文件逐一校验。文件缺失或摘要不同会停止构建，不会退回旧文件。不要跨机型套用板级配置。默认 Q5 和原有测试包沿用各自的输入。
+
 [USB 构建脚本](op13-lab/usb-c/build_link.py) 会检查微软原版文件、过滤驱动、INF、CAT 和输入清单。`extract_usb.py` 可用本地完整 ARM64 ISO 与原始 PE 比对相关文件，`--copy-missing` 只补缺失项。不要混用不同版本的系统驱动。
 
 ## 5. 组装 RAM 联测镜像
@@ -116,6 +118,7 @@ Get-FileHash .\images\Mu-dodge-WOA-v51-uefi.img -Algorithm SHA256
 & $py .\op13-lab\test_dodge_menu.py
 & $py .\op13-lab\test_advanced.py
 & $py .\op13-lab\test_wifi_bench.py
+& $py .\op13-lab\test_peach_inputs.py
 & $py .\op13-lab\test_lab.py -v
 & $py .\op13-lab\test_ram_delta.py
 & $py .\op13-lab\test_ram_gpt.py
