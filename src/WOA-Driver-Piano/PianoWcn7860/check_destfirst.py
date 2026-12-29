@@ -36,20 +36,23 @@ struct ops {int (*rxdma_ring_sel_config)(struct ath12k_base*);};
 struct hw {int rx_mac_buf_ring,rxdma1_enable,num_rxdma_per_pdev,num_rxdma_dst_ring;struct ops *hw_ops;};
 struct ath12k_base { struct{unsigned device;}id;struct hw *hw_params;struct ath12k_dp dp;struct{struct hal_srng srng_list[161];}hal;};
 static struct ath12k_base b;
-static unsigned tail,step,stop;
+static unsigned tail,step,stop,filled,confirmed;
 static const unsigned *expected;
 static int ath12k_dp_tx_htt_srng_setup(struct ath12k_base *ab,u32 id,int mac,int type){
     CHECK(ab==&b && step<6 && id==expected[step]);
+    if (ab->id.device==0x110e)
+        CHECK(filled==(int)(step>0 || !SEED_POS) && filled==confirmed);
+    else CHECK(!filled && !confirmed);
     CHECK(mac==(id==169||id==193));
     CHECK(type==((id==185||id==193)?17:id==186?15:14));
     return ++step==stop?-110:0;
 }
 static int op13_scan_refill(struct ath12k_base *ab) {
-    CHECK(step==1);
+    CHECK(step==SEED_POS && !filled++);
     ab->hal.srng_list[160].u.src_ring.hp=1022;
     return 0;
 }
-void op13_check_echo(struct ath12k_base *ab,int point){CHECK(step==1&&point==1600);}
+void op13_check_echo(struct ath12k_base *ab,int point){CHECK(step==SEED_POS && point==1600 && filled==1 && !confirmed++);}
 static int filters(struct ath12k_base *ab){ CHECK(ab==&b && step==6); ++step;return 0; }
 """
 TEST=r"""
@@ -71,7 +74,7 @@ void entry(void){
         b.id.device=profile?0x1107:0x110e;
         expected=profile?base:after;
         for(stop=0;stop<=6;stop++){
-            s->u.src_ring.hp=step=0;
+            s->u.src_ring.hp=step=filled=confirmed=0;
             int rc=op13_configure_rings(&b);
             CHECK(rc==(stop?-110:0)&&step==(stop?stop:7));
         }
@@ -79,18 +82,22 @@ void entry(void){
     ExitProcess(0);
 }
 """
-def main():
+def trial(profile,seed_pos):
     with TemporaryDirectory() as tmp:
         d=Path(tmp)
-        stage(BASE,d,"destfirst")
+        stage(BASE,d,profile)
         rx=d/"generated/dp_rx.c"
         body="\n".join(section(rx,"static int op13_"+s+"(") for s in ("mac_pairs","rx_destinations","configure_rings"))
-        (d/"seq.c").write_bytes((MODEL+body+TEST).encode("ascii"))
+        (d/"seq.c").write_bytes((f"#define SEED_POS {seed_pos}\n"+MODEL+body+TEST).encode("ascii"))
         subprocess.run([LLVM/"clang.exe","--target=x86_64-pc-windows-msvc","-std=c11","-ffreestanding",
                         "-O2","-Wall","-Werror","-c","seq.c","-o","seq.obj"],cwd=d,check=True)
         subprocess.run([LLVM/"lld-link.exe","/entry:entry","/nodefaultlib","/machine:x64","/subsystem:console",
                         "seq.obj",KIT/"Lib"/VER/"um/x64/kernel32.lib","/out:seq.exe"],cwd=d,check=True)
         code=subprocess.run([d/"seq.exe"],cwd=d,timeout=5).returncode
         if code:raise ValueError(f"Failed at seq.c line {code}")
-    print("PASS: RX destinations before data, unchanged non-Peach ordering, stop at all six failures")
+    print("PASS:",profile,"supply timing, destinations first, original non-Peach ordering, stop at all six failures")
+
+def main():
+    trial("destfirst",1)
+    trial("primed",0)
 if __name__=="__main__":main()

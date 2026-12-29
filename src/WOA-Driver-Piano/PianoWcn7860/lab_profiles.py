@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed")
 
 
 def replace(text, old, new, count=1):
@@ -1223,6 +1223,21 @@ def prepare_status_first(text):
     return text[:pos]+helpers+before+calls+fn[c:]+text[end:]
 
 
+def prefill_supply(text):
+    """Present a nonempty supply to firmware on its first look at ring 160."""
+    start = text.index('static int op13_configure_rings(')
+    end = text.index('\n}',start)
+    fn = text[start:end]
+    before = fn.index('\tring_id = dp->rx_refill_buf_ring.refill_buf_ring.ring_id;')
+    block = fn.index('\tif (ab->id.device == 0x110e) {',before)
+    stop = fn.index('\tbool early =',block)
+    seed=fn[block:stop]
+    if seed.count('ret = op13_scan_refill(ab);') != 1 or seed.count('op13_check_echo(ab, 1600);') != 1:
+        raise ValueError('Cannot find the guarded first fill')
+    new = fn[:before]+seed+fn[before:block]+fn[stop:]
+    return text[:start]+new+text[end:]
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -1246,7 +1261,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+f.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    destfirst = profile == "destfirst"
+    primed = profile == "primed"
+    destfirst = primed or profile == "destfirst"
     reverse = destfirst or profile == "reverse"
     supply = reverse or profile == "supply"
     eachring = supply or profile == "eachring"
@@ -1320,7 +1336,8 @@ def stage(root, out, profile):
         if eachring: traced = summarize_setup(traced)
         if supply: traced = prime_after_common(traced)
         if reverse: traced = second_mac_first(traced)
-        return prepare_status_first(traced) if destfirst else traced
+        if destfirst: traced = prepare_status_first(traced)
+        return prefill_supply(traced) if primed else traced
     edit(src / "dp_rx.c", rx)
     if aligned:
         edit(src / "dp_mon.c", lambda s: align_rx(s, True))

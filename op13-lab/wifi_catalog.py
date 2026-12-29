@@ -85,6 +85,10 @@ PROFILES = {
         "886ff153c160a929ad7ae1215df1e0cfd4018d47990daaf2971bf2415dbe361c",
         "6171654fefb184fa97e790c0a210076b81f3dfe622c3aec3d9d679c3c8553978",
         "先准备错误队列和接收状态队列", stock=True),
+    "Q23": Profile("primed",
+        "a883316beb6b5f6ba19493d5cdee4e8b602d6f6e0366537fab7028c8843fd0b0",
+        "16019a58b4a5329ac341138c4b8ea5d45ea5c71bdd918e32132b1e34d938d79c",
+        "先填充共享队列再交给固件", stock=True),
 }
 BY_DRIVER = {row.driver:tag for tag,row in PROFILES.items()}
 if len(BY_DRIVER)!=len(PROFILES):
