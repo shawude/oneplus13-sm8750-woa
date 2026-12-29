@@ -11,6 +11,7 @@ from unittest.mock import patch
 import boot_once as boot
 import collect
 import debug_pc
+import publish
 
 class Fake:
     def __init__(self,mode="fastboot",slot="a",model="PJZ110"):
@@ -33,9 +34,9 @@ class Fake:
             self.mode="fastboot"
             return ""
         if args[2]=="getvar":
-            want=self.slot if args[3]=="current-slot" else boot.VARS[args[3]]
+            want=self.slot if args[3]=="current-slot" else getattr(self,"unlocked","yes") if args[3]=="unlocked" else boot.VARS[args[3]]
             return f"{args[3]}: {want}\nFinished. Total time: 0.002s"
-        if args[2:]==("boot",str(boot.IMAGE)):
+        if args[2:] in (("boot",str(boot.IMAGE)),("boot",str(boot.RAM_IMAGE)),("boot",str(boot.UEFI_IMAGE)),("boot",str(boot.C8_IMAGE))):
             return "Booting            OKAY [  0.372s]\nFinished."
         raise AssertionError("Unexpected command")
     def writes(self):
@@ -74,6 +75,37 @@ class BootTests(unittest.TestCase):
             f=Fake(mode)
             self.assertIn("Booting OKAY",self.run_kit(f))
             self.assertEqual(f.writes(),commands)
+    def test_ram(self):
+        for lock in ("no","unknown","bad"):
+            f=Fake()
+            f.unlocked=lock
+            self.assertRaises(RuntimeError,self.run_kit,f,ram=True)
+            self.assertEqual(f.writes(),[])
+        f=Fake("android")
+        self.assertIn("v51 Booting OKAY",self.run_kit(f,ram=True))
+        self.assertEqual(f.writes(),["reboot","boot"])
+        self.assertEqual(f.calls[-1][-1],str(boot.RAM_IMAGE))
+    def test_known_c8(self):
+        boot.ensure_image(boot.C8_IMAGE)
+        f=Fake("fastboot")
+        self.assertIn("v50 RAM Booting OKAY",self.run_kit(f,tested=True))
+        self.assertEqual(f.calls[-1][-1],str(boot.C8_IMAGE))
+        self.assertEqual(f.writes(),["boot"])
+        f=Fake()
+        f.unlocked="no"
+        self.assertRaises(RuntimeError,self.run_kit,f,tested=True)
+        self.assertEqual(f.writes(),[])
+    def test_uefi_only(self):
+        boot.ensure_image(boot.UEFI_IMAGE)
+        f=Fake("fastboot")
+        self.assertIn("03 高级工具",self.run_kit(f,uefi=True))
+        self.assertEqual(f.calls[-1][-1],str(boot.UEFI_IMAGE))
+        self.assertEqual(f.writes(),["boot"])
+        f=Fake("fastboot")
+        f.unlocked="no"
+        self.assertRaises(RuntimeError,self.run_kit,f,uefi=True)
+        self.assertRaises(ValueError,self.run_kit,f,ram=True,uefi=True)
+        self.assertEqual(f.writes(),[])
     def test_hash_changed(self):
         checks=iter((True,False))
         def guard(_):
@@ -108,6 +140,47 @@ class ReportTests(unittest.TestCase):
                 finally:
                     srv.shutdown()
                     worker.join(timeout=3)
+    def test_versioned_kit(self):
+        with tempfile.TemporaryDirectory() as d,patch.object(publish,"lan",Path(d)):
+            root=Path(d)
+            (root/"OP13-WiFi.exe").write_bytes(b"older")
+            (root/"run.cmd").write_bytes(b"old launcher")
+            with contextlib.redirect_stdout(io.StringIO()):
+                publish.publish()
+            self.assertEqual((root/"OP13-WiFi.exe").read_bytes(),b"older")
+            self.assertEqual((root/"run.cmd").read_bytes(),b"old launcher")
+            self.assertRaises(IOError,publish.issue,root/"run.cmd",b"different")
+            with debug_pc.lan.WifiSession(("127.0.0.1",0),root) as srv:
+                t=threading.Thread(target=srv.serve_forever,args=(0.05,))
+                t.start()
+                def get(path):
+                    with contextlib.closing(http.client.HTTPConnection(*srv.server_address,timeout=3)) as c:
+                        c.request("GET",path)
+                        r=c.getresponse()
+                        return r.status,r.read()
+                try:
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        status,launcher=get("/run.cmd")
+                        self.assertEqual(status,200)
+                        self.assertIn(publish.rel.APP_HASH.encode(),launcher)
+                        self.assertIn(b"/Q5.exe",launcher)
+                        self.assertEqual(get("/Q5.exe"),(200,publish.app.read_bytes()))
+                        self.assertEqual(get("/OP13-WiFi.exe")[0],404)
+                finally:
+                    srv.shutdown()
+                    t.join(timeout=3)
+    def test_q4_summary(self):
+        body=(b"BUNDLE: abc\nSYS_FILE: abc\nQUEUES: first=169\n"
+              b"[wifi] stat stage=4 scans=0 bss=0 err=0\n"
+              b"[wifi] stat stage=5 scans=0 bss=0 err=-11\n"
+              b"failed to create WMI vdev 0: -11\n[wifi] scan_done bss_count=0\n"
+              b"[wifi] bss PRIVATE\n")
+        s="\n".join(collect.summary(body))
+        self.assertIn("SYS_FILE: abc",s)
+        self.assertIn("WMI vdev creation failed",s)
+        self.assertNotIn("stage=4",s)
+        self.assertNotIn("PRIVATE",s)
+        self.assertIn("aborted","\n".join(collect.summary(b"wifi: scan 1 finished (aborted), 0 networks\n")))
     def test_observed(self):
         def summary(name):
             return "\n".join(collect.summary(collect.read_only(collect.LAN/"reports"/name)))

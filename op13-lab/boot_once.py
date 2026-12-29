@@ -1,4 +1,4 @@
-"""One device, one explicitly requested v43 temporary boot. No partition operations."""
+"""One device, one explicitly requested temporary boot (default v43). No partition operations."""
 import argparse
 import os
 import hashlib
@@ -13,6 +13,12 @@ ADB = Path(r"C:\platform-tools\adb.exe")
 FB = Path(r"C:\platform-tools\fastboot.exe")
 IMAGE = ROOT/"images"/"Mu-dodge-WOA-v43-uefi-zh-landscape.img"
 EXPECTED = "7aeea3f35aaafdf61e0aaec6d89fced31899cfa18efd66a4244ad30834290f69"
+RAM_IMAGE = Path(__file__).resolve().parent/"out"/"v51"/"Mu-dodge-WOA-v51-ram-Q5.img"
+RAM_HASH = "4efca132b78b494a91c2707bbd8bc633c3e0ab28c4ed5dba3551a9f3465803cd"
+UEFI_IMAGE = ROOT/"images"/"Mu-dodge-WOA-v51-uefi.img"
+UEFI_HASH = "136227361dc219e76c361f30cd724340e9718d3d5e91dd92245f72642ba15f79"
+C8_IMAGE = Path(__file__).resolve().parent/"out"/"v50"/"Mu-dodge-WOA-v50-ram.img"
+C8_HASH = "7b52b12ee839f65f33a39d7550d60d0a4f34dc710cf4b2b02ce97c41bc2ea7f6"
 VARS = {"product":"sun","current-slot":"a","is-userspace":"no",
         "partition-size:hybridswap":"0x40000000","battery-soc-ok":"yes"}
 
@@ -34,8 +40,10 @@ def variable_ok(key,want,result):
     return len(match)==1 and match[0].lower()==want
 
 def ensure_image(image):
-    if hashlib.sha256(image.read_bytes()).hexdigest()!=EXPECTED:
-        raise RuntimeError("v43 校验不匹配，已停止。")
+    expected={IMAGE:EXPECTED,RAM_IMAGE:RAM_HASH,UEFI_IMAGE:UEFI_HASH,C8_IMAGE:C8_HASH}.get(image)
+    if (expected is None or image.is_symlink() or image.resolve()!=image or
+            hashlib.sha256(image.read_bytes()).hexdigest()!=expected):
+        raise RuntimeError("临时镜像校验不匹配，已停止。")
 
 def check_fb(call):
     for key,expected in VARS.items():
@@ -44,22 +52,35 @@ def check_fb(call):
             raise RuntimeError(f"Fastboot {key} 与预期不符：{raw[:150]}")
     print("Fastboot: sun / A 槽 / 引导加载器 / PE 分区大小及电量检查通过。",flush=True)
 
-def start(arm=False, android=False, seconds=180, call=run, verify=ensure_image, sleep=time.sleep):
+def start(arm=False, android=False, seconds=180, call=run, verify=ensure_image, sleep=time.sleep, ram=False, uefi=False, tested=False):
+    if sum((ram,uefi,tested))>1: raise ValueError("Choose only one image")
+    selected=C8_IMAGE if tested else RAM_IMAGE if ram else UEFI_IMAGE if uefi else IMAGE
     if call is run and not SERIAL:
         raise RuntimeError("Set OP13_SERIAL before connecting a device.")
-    verify(IMAGE)
+    verify(selected)
     end=time.monotonic()+seconds
     requested=False
     print("正在等一加 13 直连电脑。按 Ctrl+C 取消。",flush=True)
     while True:
         if has_device(call(FB,"devices"),"fastboot"):
             check_fb(call)
+            if ram or uefi or tested:
+                locked=call(FB,"-s",SERIAL,"getvar","unlocked",strict=False)
+                if not variable_ok("unlocked","yes",locked):
+                    raise RuntimeError("Fastboot 未明确报告已解锁，停止临时引导。")
+                print("Fastboot 已确认 unlocked=yes。",flush=True)
             if not arm:
                 return "检测完毕，未执行引导。"
-            verify(IMAGE)
-            reply=call(FB,"-s",SERIAL,"boot",str(IMAGE),timeout=45)
+            verify(selected)
+            reply=call(FB,"-s",SERIAL,"boot",str(selected),timeout=45)
             if not re.search(r"Booting[ \t]+OKAY",reply,re.I):
                 raise RuntimeError("未确认引导成功，停止，不自动重试。"+reply[-220:])
+            if tested:
+                return "v50 RAM Booting OKAY。拔线，选 02 WinPE 测试。先开 OP13-WiFi，再开 USB-C8。"
+            if uefi:
+                return "v51 Booting OKAY。拔线，选 03 高级工具，再选 03 USB-C 调试。"
+            if ram:
+                return "v51 Booting OKAY。先拔线。04 高级工具可测 UEFI 直连，02 WinPE 测试内有 Q5 和 C8。"
             return "v43 Booting OKAY。可换接扩展坞，在 PE 打开指定的 U 盘测试包。"
         if not requested and has_device(call(ADB,"devices",strict=False),"device"):
             def prop(name):
@@ -79,17 +100,21 @@ def start(arm=False, android=False, seconds=180, call=run, verify=ensure_image, 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--interactive",action="store_true",help="Confirm a single temporary boot")
+    modes=p.add_mutually_exclusive_group()
+    modes.add_argument("--tested",action="store_true",help="v50 RAM with the tested C8 and Q4R pair")
+    modes.add_argument("--uefi",action="store_true",help="v51 standalone firmware, no PE image included")
+    modes.add_argument("--ram",action="store_true",help="v51 RAM-only PE test, requires the exact local PE 01")
     p.add_argument("--wait",type=int,default=180)
     opt=p.parse_args()
     if not 0<=opt.wait<=600:
         p.error("wait must be 0..600 seconds")
     if opt.interactive:
-        print("只临时启动一加 13 v43，不写分区、不切槽。若在安卓，会先重启手机。")
+        print("只临时启动一加 13", "v50 RAM" if opt.tested else "v51 RAM" if opt.ram else "v51 UEFI" if opt.uefi else "v43","。不写分区、不切槽。若在安卓，会先重启手机。")
         print("请保存工作，断开扩展坞，用数据线直连。")
         if input("本次同意执行请输入 Y 再回车，其他输入取消：").strip().lower()!="y":
             return
     try:
-        print(start(opt.interactive,opt.interactive,opt.wait))
+        print(start(opt.interactive,opt.interactive,opt.wait,ram=opt.ram,uefi=opt.uefi,tested=opt.tested))
     except (OSError,RuntimeError,subprocess.TimeoutExpired) as e:
         raise SystemExit("已停止："+str(e))
     except KeyboardInterrupt:

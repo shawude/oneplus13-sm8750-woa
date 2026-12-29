@@ -6,6 +6,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import wifi_release as release
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -13,7 +14,9 @@ WIM = ROOT / "winpe-esp" / "sources" / "boot.wim"
 BASE = ROOT / "winpe_hybridswap.img"
 WIMLIB = ROOT / "downloads" / "wimlib" / "wimlib-imagex.exe"
 AIDA = ROOT / "downloads" / "aida64-verify"
-APP = HERE / "out" / "arm64" / "OP13-WiFi.exe"
+APP = release.APP
+sys.path.insert(0,str(HERE/"usb-c"))
+import transfer
 SECTOR = 4096
 FAT_SECTORS = 256
 DATA = 544 * SECTOR
@@ -30,7 +33,7 @@ def check(ok, message):
         raise ValueError(message)
 
 
-def replace_wim(target, updated):
+def replace_wim(target, updated, original=WIM):
     """Only accepts this kit's 4 KiB FAT32 layout and a contiguous last boot.wim."""
     check(target != BASE and target.stat().st_size == 1024**3, "Unexpected output file")
     with target.open("r+b") as f, updated.open("rb") as source:
@@ -63,7 +66,7 @@ def replace_wim(target, updated):
         fat = list(struct.unpack("<262144I", raw))
         _, directory, _ = lookup(2, b"SOURCES    ")
         entry, head, old_bytes = lookup(directory, b"BOOT    WIM")
-        check(2 <= head <= LAST and old_bytes == WIM.stat().st_size, "Wrong base WIM")
+        check(2 <= head <= LAST and old_bytes == original.stat().st_size, "Wrong base WIM")
         old_count = (old_bytes+SECTOR-1)//SECTOR
         old_end = head+old_count-1
         n = updated.stat().st_size
@@ -72,7 +75,7 @@ def replace_wim(target, updated):
         check(all(fat[c] == c+1 for c in range(head,old_end)), "WIM fragmented")
         check(all(fat[c] == 0 for c in range(old_end+1,new_end+1)), "Other files after WIM")
         f.seek(pos(head))
-        with WIM.open("rb") as base:
+        with original.open("rb") as base:
             while chunk := base.read(4*1024*1024):
                 check(f.read(len(chunk)) == chunk, "Base image and unpacked WIM differ")
         for c in range(old_end, new_end):
@@ -96,18 +99,32 @@ def replace_wim(target, updated):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--name", default="pe-offline-01")
+    parser.add_argument("--name", default="pe-offline-05")
+    parser.add_argument("--from-01", action="store_true", help="Start from the verified local PE 01 WIM")
     parser.add_argument("--aida64", action="store_true", help="Include local portable trial for the user's own device")
+    parser.add_argument("--wifi-bench", action="store_true", help="Dedicated hands-free cable test in a new RAM PE copy")
     opt = parser.parse_args()
+    if opt.wifi_bench and (not opt.from_01 or not opt.name.startswith("pe-bench-")):
+        parser.error("Use --from-01 --name pe-bench-<tag> for the isolated test")
     if not opt.name.replace("-", "").isalnum():
         parser.error("Invalid output name")
+    release.verify_release()
+    check(transfer.digest(transfer.PACKAGE)==transfer.SHA,"USB-C app checksum mismatch")
+    original=WIM
+    if opt.from_01:
+        check(not opt.aida64,"PE 01 already includes the existing AIDA64 files")
+        original=HERE/"out"/"pe-offline-01"/"boot.wim"
+        check(digest(original)=="0f5587620853f545fba89c1d217e24740cbf36ae650b2def03076bfe362d93c7",
+              "Wrong local WIM for PE 01")
     out = HERE / "out" / opt.name
     out.mkdir(parents=True, exist_ok=False)
     dest = out / "boot.wim"
     selected = out / "winpe-op13-offline.img"
     staging = out / "working.img"
     print("Making a separate WIM...",flush=True)
-    shutil.copyfile(WIM, dest)
+    shutil.copyfile(original, dest)
+    shutil.copyfile(transfer.PACKAGE, out/"USB-C8.exe")
+    check(digest(out/"USB-C8.exe")==transfer.SHA,"USB-C staging mismatch")
     def cmd(name, content):
         (out/name).write_bytes(("@echo off\n"+content.strip()+"\n").replace("\n","\r\n").encode("ascii"))
     cmd("StartOp13Wifi.cmd",r'''
@@ -130,16 +147,21 @@ pnputil /enum-devices /connected /bus USB /problem
 echo Details: X:\OP13-USB.txt
 pause
 ''')
-    commands = [
+    commands = [] if opt.from_01 else [
         r"delete \Users\Default\Desktop\StartOp13Wifi.cmd",
         r"delete \Users\Default\Desktop\LanRun.cmd",
-        r"add ..\arm64\OP13-WiFi.exe \Users\Default\Desktop\OP13-WiFi.exe",
-        r"add ..\arm64\OP13-WiFi.exe \Op13Lab\OP13-WiFi.exe",
-        r"add ..\arm64\101.bin \Op13Wifi\PianoWcn7860.sys",
+    ]
+    commands += [
+        rf"add ..\{release.TAG}\arm64\OP13-WiFi.exe \Users\Default\Desktop\OP13-WiFi.exe",
+        rf"add ..\{release.TAG}\arm64\OP13-WiFi.exe \Op13Lab\OP13-WiFi.exe",
+        rf"add ..\{release.TAG}\arm64\101.bin \Op13Wifi\PianoWcn7860.sys",
+        r"add USB-C8.exe \Users\Default\Desktop\USB-C8.exe",
         r"add StartOp13Wifi.cmd \Op13Wifi\StartOp13Wifi.cmd",
         r"add OP13-USB.cmd \Users\Default\Desktop\OP13-USB.cmd",
     ]
     extract = {r"\Users\Default\Desktop\OP13-WiFi.exe": APP,
+               r"\Users\Default\Desktop\USB-C8.exe": transfer.PACKAGE,
+               r"\Op13Wifi\StartOp13Wifi.cmd": out/"StartOp13Wifi.cmd",
                r"\Op13Wifi\PianoWcn7860.sys": APP.parent/"101.bin",
                r"\Users\Default\Desktop\OP13-USB.cmd":out/"OP13-USB.cmd"}
     if opt.aida64:
@@ -165,6 +187,11 @@ if errorlevel 1 (
             p.check_returncode()
         return p.stdout
 
+    if opt.wifi_bench:
+        from wifi_bench import smoke_files
+        additions,expected=smoke_files(out,original,WIMLIB,release,transfer)
+        commands.extend(additions)
+        extract.update(expected)
     actions=("\r\n".join(commands)+"\r\n").encode("ascii")
     (out/"update.txt").write_bytes(actions)
     run(WIMLIB,"update","boot.wim","1","--threads=6","--no-acls",input=actions)
@@ -175,6 +202,11 @@ if errorlevel 1 (
     run(WIMLIB,"extract","boot.wim","1",*extract.keys(),"--dest-dir=verify","--no-acls","--no-attributes")
     for src,original in extract.items():
         check(digest(verify/Path(src).name)==digest(original),f"Mismatch: {src}")
+    run(WIMLIB,"extract","boot.wim","1",r"\Op13Lab\OP13-WiFi.exe","--dest-dir=internal",
+        "--no-acls","--no-attributes")
+    check(digest(out/"internal"/APP.name)==release.APP_HASH,"Internal app mismatch")
+    check(digest(verify/"USB-C8.exe")==transfer.SHA and digest(verify/APP.name)==release.APP_HASH and
+          digest(verify/"PianoWcn7860.sys")==release.DRIVER_HASH,"Version mismatch")
     print("Updating a local image copy...",flush=True)
     shutil.copyfile(BASE,staging)
     replace_wim(staging,dest)
