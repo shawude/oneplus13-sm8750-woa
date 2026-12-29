@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull")
 
 
 def replace(text, old, new, count=1):
@@ -612,6 +612,85 @@ def call_scan_rings(text):
 			    ar->ab->htc.endpoint[ATH12K_HTC_EP_2].tx_credits);''')
 
 
+def scan_events(text):
+    """Track firmware progress without collecting AP data or packet contents."""
+    marker = "static void ath12k_scan_event(struct ath12k_base *ab, struct sk_buff *skb)"
+    helper = r'''/* Scan counters for one dispatch thread. Clear before publishing the
+ * receive rings. No pointers, channel numbers or frame data enter the log. */
+static struct op13_scan_events {
+	unsigned events, last, raw, bad, other, mapped, mask, reason, mgmt;
+} op13_evt;
+
+void op13_scan_trace(struct ath12k_base *ab, int point, int rc)
+{
+	if (ab->id.device != 0x110e)
+		return;
+	if (point == 0)
+		memset(&op13_evt, 0, sizeof(op13_evt));
+	struct hal_srng *s = op13_wmi_status(ab);
+	u32 head = s ? READ_ONCE(*s->u.dst_ring.hp_addr) : ~0U;
+	u32 tail = s ? s->u.dst_ring.tp : ~0U;
+	ath12k_info(ab, "rx_fill scan_pt=%d rc=%d cr=%d ce2=%u/%u ev=%u last=%x raw=%u bad=%u other=%u map=%u mask=%x reason=%u mgmt=%u\n",
+		    point, rc, ab->htc.endpoint[ATH12K_HTC_EP_2].tx_credits, head, tail,
+		    op13_evt.events, op13_evt.last, op13_evt.raw, op13_evt.bad,
+		    op13_evt.other, op13_evt.mapped, op13_evt.mask, op13_evt.reason,
+		    op13_evt.mgmt);
+}
+
+'''
+    text = replace(text, marker, helper + marker)
+    site = "\tswitch (id) {\n\t\t/* Process all the WMI events here */"
+    text = replace(text, site, r'''	if (ab->id.device == 0x110e) {
+		++op13_evt.events;
+		op13_evt.last = id;
+		if (id == WMI_MGMT_RX_EVENTID)
+			++op13_evt.mgmt;
+		if (id == WMI_SCAN_EVENTID)
+			++op13_evt.raw;
+	}
+''' + site)
+    text = replace(text, '\t\tath12k_warn(ab, "failed to extract scan event");',
+                   '\t\t++op13_evt.bad;\n\t\tath12k_warn(ab, "failed to extract scan event");')
+    text = replace(text, '\t\tath12k_warn(ab, "Received scan event for unknown vdev");',
+                   '\t\t++op13_evt.other;\n\t\tath12k_warn(ab, "Received scan event for unknown vdev");')
+    label = '\tswitch (le32_to_cpu(scan_ev.event_type)) {'
+    return replace(text, label, r'''	++op13_evt.mapped;
+	op13_evt.mask |= le32_to_cpu(scan_ev.event_type);
+	op13_evt.reason = le32_to_cpu(scan_ev.reason);
+''' + label)
+
+
+def scan_progress(text):
+    text = call_scan_rings(text)
+    marker = '\tret = op13_prime_scan(ar->ab);'
+    text = replace(text, marker, '''	extern void op13_scan_trace(struct ath12k_base *, int, int);
+	op13_scan_trace(ar->ab, 0, 0);
+''' + marker)
+    marker = '\tret = ath12k_wmi_send_scan_start_cmd(ar, arg);'
+    text = replace(text, marker, '\top13_scan_trace(ar->ab, 1, 0);\n' + marker)
+    marker = '\tret = wait_for_completion_timeout(&ar->scan.started, 1 * HZ);'
+    text = replace(text, marker, marker + '\n\top13_scan_trace(ar->ab, 2, !!ret);')
+    code = '\t\tret = ath12k_scan_stop(ar);\n\t\tif (ret)\n\t\t\tath12k_warn(ar->ab, "failed to stop scan: %d\\n", ret);'
+    start = text.index('static int ath12k_start_scan(')
+    stop = text.index('\n}', start)
+    body = replace(text[start:stop], code, code.replace('if (ret)', 'op13_scan_trace(ar->ab, 3, ret);\n\t\tif (ret)'))
+    text = text[:start]+body+text[stop:]
+    # The stock exit path submits an unrelated background 11d scan even
+    # when foreground setup failed. Complete its preparation in that case.
+    begin = text.index('\tif (ar->state_11d == ATH12K_11D_PREPARING &&', text.index('ret = ath12k_start_scan(ar, arg);'))
+    end = text.index('\n\treturn ret;', begin)
+    old = text[begin:end]
+    target = '\t\tath12k_mac_11d_scan_start(ar, arvif->vdev_id);'
+    return text[:begin]+replace(old,target,r'''	{
+		if (ret && ar->ab->id.device == 0x110e) {
+			ar->state_11d = ATH12K_11D_IDLE;
+			complete(&ar->completed_11d_scan);
+		} else {
+			ath12k_mac_11d_scan_start(ar, arvif->vdev_id);
+		}
+	}''')+text[end:]
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -635,7 +714,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+f.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    scanrings = profile == "scanrings"
+    scanfull = profile == "scanfull"
+    scanrings = scanfull or profile == "scanrings"
     wrppage = scanrings or profile == "wrppage"
     modeack = wrppage or profile == "modeack"
     delayed = modeack or profile == "scanfill"
@@ -653,9 +733,13 @@ def stage(root, out, profile):
     if wrppage:
         edit(src / "hal.c", page_wrp)
     if delayed:
-        edit(src / "mac.c", call_scan_rings if scanrings else scan_refill)
+        edit(src / "mac.c", scan_progress if scanfull else call_scan_rings if scanrings else scan_refill)
     if credit:
-        edit(src / "wmi.c", lambda s: mode_response(drain_wmi(s)) if modeack else drain_wmi(s))
+        def wmi(s):
+            result = drain_wmi(s)
+            if modeack: result = mode_response(result)
+            return scan_events(result) if scanfull else result
+        edit(src / "wmi.c", wmi)
     if ordered:
         edit(ath / "src" / "nw_mac80211.c", defer_station)
         edit(src / "core.c", ordered_core)
@@ -674,7 +758,7 @@ def stage(root, out, profile):
     def rx(s):
         traced = trace_rx(align_rx(s, False) if aligned else s, quiet)
         if polling: traced = polled_rx(traced)
-        if paired: traced = paired_rx(traced, windowed)
+        if paired and not scanfull: traced = paired_rx(traced, windowed)
         if delayed: traced = late_seed(traced)
         return scan_rings(traced) if scanrings else traced
     edit(src / "dp_rx.c", rx)

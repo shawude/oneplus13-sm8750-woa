@@ -129,6 +129,8 @@ def wifi_info(body):
     digest=m[5].decode()
     status="服务运行中" if m[6]==b"1" else "未确认服务在运行"
     if digest=="unknown": name="未读到 Wi-Fi 驱动文件，可单独验证 USB"
+    elif digest=="430af5bf26ffc7fbcd9dc47dcd887549d6aec9d18a937ba21d087e9636a02576":
+        name="Q13 扫描事件与完整接收队列"
     elif digest=="4685cbfec81d614e9e2751bb32bad7a3907a9be006e9a8f432c7dac60d4221ef":
         name="Q12 建好扫描接口再配置接收队列"
     elif digest=="92afc1ce53cf2f1914e99ac6c28b6ea8613049dc673526ebba595a413422f283":
@@ -172,6 +174,7 @@ def wifi_info(body):
         if digest=="898db7f916508dd0b756f6a66263d1d9b302047aec426284aecf7a225d97ba23": app="Q10"
         if digest=="92afc1ce53cf2f1914e99ac6c28b6ea8613049dc673526ebba595a413422f283": app="Q11"
         if digest=="4685cbfec81d614e9e2751bb32bad7a3907a9be006e9a8f432c7dac60d4221ef": app="Q12"
+        if digest=="430af5bf26ffc7fbcd9dc47dcd887549d6aec9d18a937ba21d087e9636a02576": app="Q13"
         info+=f"\n{app} {start}，{verdict}。阶段 {stage}，扫描 {scans} 次，热点 {count}，错误 {err}，Win32 {code}。"
     return info
 

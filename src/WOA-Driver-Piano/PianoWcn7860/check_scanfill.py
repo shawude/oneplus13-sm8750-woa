@@ -57,22 +57,33 @@ void entry(void) {
     ExitProcess(0);
 }
 """
-def main():
+def replay(profile, entry, expected_head):
     with tempfile.TemporaryDirectory() as tmp:
         d=Path(tmp)
-        stage(BASE,d,'scanfill')
+        stage(BASE,d,profile)
         rx=d/'generated/dp_rx.c'
         start=section(d/'generated/mac.c','static int ath12k_start_scan(')
-        call=start.index('ret = op13_scan_refill(')
+        call=start.index('ret = '+entry+'(')
         assert call<start.index('return ret;',call)<start.index('ath12k_wmi_send_scan_start_cmd')
         body="\n".join(section(rx,x) for x in ('static int op13_fill_rx(',
             'static int ath12k_dp_rxdma_ring_buf_setup(','int op13_scan_refill('))
-        (d/'test.c').write_bytes((MODEL+body+TEST).encode())
+        if profile=="scanfull":
+            assert start.index("op13_scan_trace(ar->ab, 0") < call < start.index("op13_scan_trace(ar->ab, 1")
+            assert start.index("wait_for_completion_timeout") < start.index("op13_scan_trace(ar->ab, 2")
+            assert start.index("ath12k_scan_stop(ar)") < start.index("op13_scan_trace(ar->ab, 3")
+            mac=(d/"generated/mac.c").read_text("utf-8")
+            branch=mac[mac.index("if (ret && ar->ab->id.device == 0x110e)"):]
+            assert branch.index("complete(&ar->completed_11d_scan)") < branch.index("else {") < branch.index("ath12k_mac_11d_scan_start(")
+        (d/'test.c').write_bytes((MODEL+body+TEST.replace("hp==512",f"hp=={expected_head}")).encode())
         subprocess.run([LLVM/'clang.exe','--target=x86_64-pc-windows-msvc','-std=c11','-ffreestanding',
                         '-O2','-Wall','-Werror','-c','test.c','-o','test.obj'],cwd=d,check=True)
         subprocess.run([LLVM/'lld-link.exe','/entry:entry','/nodefaultlib','/machine:x64','/subsystem:console',
                         'test.obj',KIT/'Lib'/VER/'um/x64/kernel32.lib','/out:test.exe'],cwd=d,check=True)
         r=subprocess.run([d/'test.exe'],cwd=d,timeout=4)
         if r.returncode:raise ValueError(f"test.c failed at {r.returncode}")
-    print("PASS: deferred receive, initialization checks, live ring, partial fill and other hardware")
+    print("PASS:", profile, "deferred receive, initialization checks, live ring, partial fill and other hardware")
+
+def main():
+    replay("scanfill","op13_scan_refill",512)
+    replay("scanfull","op13_prime_scan",8190)
 if __name__=='__main__':main()
