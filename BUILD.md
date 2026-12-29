@@ -120,6 +120,22 @@ Q31 起的专用配置在清单中设置 `display250=True`。先用已校验的�
 
 在 `build_pe.py` 复核对应客户端哈希。使用 `--from-01 --wifi-bench --usb-c11` 构建时，[pe_display.py](op13-lab/pe_display.py) 调用系统的离线注册表库，只处理从本机 PE 01 提取的 DEFAULT 和 NTUSER.DAT 副本。在两个配置的 `Control Panel\Desktop` 下设置 `Win8DpiScaling=1` 与 `LogPixels=240`，再从新 WIM 读回验证。保留原始分辨率和方向。联测启动器会在 PE 内检查缩放，必要时调用该镜像自带且哈希匹配的 WinXShell。接收端显示系统 DPI、窗口 DPI 和程序使用的比例。数值含义见 [Windows 显示缩放设置](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/dpi-related-apis-and-registry-settings)和 [GetDpiForSystem](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdpiforsystem)。
 
+### Q33 手动连接实验
+
+Q33 采用 Q32 的扫描配置，添加本机连接页和独立的 [Op13Net 网卡驱动](src/WOA-Driver-Piano/PianoWcn7860/Op13Net/)。这个版本需要 ARM64 WDK 的真实 NDIS 头文件和库。请在还原好的工作目录中构建。
+
+```powershell
+$radio = '.\WOA-Driver-Piano\PianoWcn7860'
+& $py .\op13-lab\station_package.py
+& $py "$radio\Op13Net\test_port.py"
+& $py "$radio\check_station.py"
+& $py "$radio\Op13Net\build_net.py" --tag q33 --exports .\op13-lab\out\net-pe .\op13-lab\out\usb-pe --test-cert $cert
+```
+
+`$cert` 是本机已有 PE 测试证书的指纹。使用自己的签名后，在 [station_package.py](op13-lab/station_package.py) 更新三个经过核对的文件摘要。网卡编译后检查可执行文件架构、内核导入、校验和、重定位和栈保护。构建脚本不在电脑安装设备。网卡使用 [NDIS 虚拟适配器](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/ddinstall-section-in-a-network-inf-file)，在 Windows 端显示为以太网，连接由手机上的 Wi-Fi 程序管理。
+
+无线驱动选 `--profile station --tag q33-station`，应用选 `Q33`。PE 构建选 `--from-01 --wifi-bench --usb-c11 --name pe-bench-q33`。WIM 内的 `X:\Op13Net` 有单独校验过的 INF、SYS 和 CAT。Q33 不启动有线报告的自动上传。Q32 不包含这套网卡，不能给正在运行的 Q32 替换一个程序来测试连接。
+
 ### 固件直连对照
 
 Q21c 与 Q21 使用同一份 PE 01 元数据和差分，仅固件选项不同。手机上的驱动名称仍显示 Q21。普通镜像与扩展坞版默认保持原有主机行为。源文件见 [dodge.dsc](src/Mu-Silicium/Platforms/OnePlus/dodgePkg/dodge.dsc) 和 [PlatformBootManager.c](src/Mu-Silicium/Silicon/Qualcomm/QcomPkg/Library/PlatformBootManagerLib/PlatformBootManager.c)。
