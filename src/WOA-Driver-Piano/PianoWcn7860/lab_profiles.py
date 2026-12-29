@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill")
 
 
 def replace(text, old, new, count=1):
@@ -383,6 +383,61 @@ static void op13_receive_credit(struct ath12k_base *ab)
 	}''')
 
 
+def late_seed(text):
+    """Allocate the empty SRNGs normally. Keep the first fill inside the
+    existing allocator, just before scan, without rewinding either cursor."""
+    mark = "static int ath12k_dp_rxdma_ring_buf_setup("
+    start = text.index(mark)
+    stop = text.index("\n}", start)+2
+    code = text[start:stop].replace(mark,"static int op13_fill_rx(")
+    code += r'''
+
+static int ath12k_dp_rxdma_ring_buf_setup(struct ath12k_base *ab,
+					  struct dp_rxdma_ring *rx_ring)
+{
+	if (ab->id.device != 0x110e)
+		return op13_fill_rx(ab, rx_ring);
+	struct hal_srng *ring = &ab->hal.srng_list[HAL_SRNG_SW2RXDMA_BUF0];
+	if (rx_ring->refill_buf_ring.ring_id != HAL_SRNG_SW2RXDMA_BUF0 ||
+	    !ring->initialized || ring->ring_dir != HAL_SRNG_DIR_SRC ||
+	    !(ring->flags & HAL_SRNG_FLAGS_LMAC_RING) || ring->u.src_ring.hp ||
+	    !ring->u.src_ring.tp_addr || READ_ONCE(*ring->u.src_ring.tp_addr))
+		return -EINVAL;
+	rx_ring->bufs_max = ring->num_entries;
+	ath12k_info(ab, "rx_fill deferred entries=%u\n", ring->num_entries);
+	return 0;
+}
+
+int op13_scan_refill(struct ath12k_base *ab)
+{
+	if (ab->id.device != 0x110e)
+		return 0;
+	struct ath12k_dp *dp = ath12k_ab_to_dp(ab);
+	struct dp_rxdma_ring *rx = &dp->rx_refill_buf_ring;
+	struct hal_srng *s = &ab->hal.srng_list[HAL_SRNG_SW2RXDMA_BUF0];
+	if (!s->initialized || s->ring_dir != HAL_SRNG_DIR_SRC ||
+	    !(s->flags & HAL_SRNG_FLAGS_LMAC_RING) || !s->u.src_ring.tp_addr ||
+	    rx->refill_buf_ring.ring_id != HAL_SRNG_SW2RXDMA_BUF0 ||
+	    rx->bufs_max != s->num_entries)
+		return -EINVAL;
+	/* Only the first scan on a freshly initialized ring is responsible
+	 * for priming it. Normal completion-driven refills retain ownership. */
+	if (s->u.src_ring.hp || READ_ONCE(*s->u.src_ring.tp_addr))
+		return 0;
+	return op13_fill_rx(ab, rx);
+}'''
+    return text[:start]+code+text[stop:]
+
+
+def scan_refill(text):
+    return replace(text,"\tret = ath12k_wmi_send_scan_start_cmd(ar, arg);",
+                   """	extern int op13_scan_refill(struct ath12k_base *ab);
+	ret = op13_scan_refill(ar->ab);
+	if (ret)
+		return ret;
+	ret = ath12k_wmi_send_scan_start_cmd(ar, arg);""")
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -406,7 +461,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+f.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    credit = profile == "credit"
+    delayed = profile == "scanfill"
+    credit = delayed or profile == "credit"
     windowed = credit or profile == "windowed"
     paired = windowed or profile == "paired"
     ordered = paired or profile == "ordered"
@@ -417,6 +473,8 @@ def stage(root, out, profile):
         if polling: traced = polled_board(traced)
         return paired_board(traced) if paired else traced
     edit(root / "PianoWcn7860.cpp", board)
+    if delayed:
+        edit(src / "mac.c", scan_refill)
     if credit:
         edit(src / "wmi.c", drain_wmi)
     if ordered:
@@ -434,7 +492,8 @@ def stage(root, out, profile):
     def rx(s):
         traced = trace_rx(align_rx(s, False) if aligned else s, quiet)
         if polling: traced = polled_rx(traced)
-        return paired_rx(traced, windowed) if paired else traced
+        if paired: traced = paired_rx(traced, windowed)
+        return late_seed(traced) if delayed else traced
     edit(src / "dp_rx.c", rx)
     if aligned:
         edit(src / "dp_mon.c", lambda s: align_rx(s, True))
