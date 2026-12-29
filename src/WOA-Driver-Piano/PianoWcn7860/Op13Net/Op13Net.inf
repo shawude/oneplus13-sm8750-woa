@@ -1,0 +1,56 @@
+[Version]
+Signature="$Windows NT$"
+Class=Net
+ClassGuid={4d36e972-e325-11ce-bfc1-08002be10318}
+Provider=%Provider%
+DriverVer=12/29/2026,1.0.0.1
+CatalogFile=Op13Net.cat
+PnpLockdown=1
+
+[Manufacturer]
+%Provider%=Models,NTarm64.10.0...26100
+
+[Models.NTarm64.10.0...26100]
+%Adapter%=Op13.Install,Root\OP13PeNet
+
+[Op13.Install.NT]
+Characteristics=0x1
+*IfType=6
+*MediaType=0
+*PhysicalMediaType=0
+CopyFiles=Op13.Copy
+AddReg=Op13.Records
+
+[Op13.Records]
+HKR,Ndi,Service,0,"Op13Net"
+HKR,Ndi\Interfaces,UpperRange,0,"ndis5"
+HKR,Ndi\Interfaces,LowerRange,0,"ethernet"
+
+[Op13.Install.NT.Services]
+AddService=Op13Net,0x2,Op13.Service
+
+[Op13.Service]
+DisplayName=%Service%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\Op13Net.sys
+LoadOrderGroup=NDIS
+
+[Op13.Copy]
+Op13Net.sys
+
+[DestinationDirs]
+Op13.Copy=13
+
+[SourceDisksNames]
+1=%Disk%,,,
+
+[SourceDisksFiles]
+Op13Net.sys=1
+
+[Strings]
+Provider="OP13 WOA"
+Adapter="OP13 Wi-Fi Link (WinPE)"
+Service="OP13 WinPE Ethernet Miniport"
+Disk="OP13 WinPE"
