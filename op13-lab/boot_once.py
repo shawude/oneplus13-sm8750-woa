@@ -25,6 +25,8 @@ BASELINE_IMAGE = Path(__file__).resolve().parent/"out"/"pe-bench-q28"/"Mu-dodge-
 BASELINE_HASH = "9b75e42a1f6f5bfc7b1a3b890e177c9c044c0e6f6c1cc62dc017699f1af56381"
 STATION_IMAGE = Path(__file__).resolve().parent/"out"/"pe-bench-q33"/"Mu-dodge-WOA-auto-q33.img"
 STATION_HASH = "968d3cb178e7dcc9dd53ddb3ac6a49a73e63e64bd73d5fd65f8b4ce8252f5b97"
+DISCOVER_IMAGE = Path(__file__).resolve().parent/"out"/"pe-bench-q35"/"Mu-dodge-WOA-auto-q35.img"
+DISCOVER_HASH = "d1b6f24315591a11bd07ed7992ffb9c3572a476c40d197bb81a3ac7db976b9ad"
 VARS = {"product":"sun","current-slot":"a","is-userspace":"no",
         "partition-size:hybridswap":"0x40000000","battery-soc-ok":"yes"}
 
@@ -47,7 +49,8 @@ def variable_ok(key,want,result):
 
 def ensure_image(image):
     expected={IMAGE:EXPECTED,RAM_IMAGE:RAM_HASH,UEFI_IMAGE:UEFI_HASH,C8_IMAGE:C8_HASH,
-              SCAN_IMAGE:SCAN_HASH,BASELINE_IMAGE:BASELINE_HASH,STATION_IMAGE:STATION_HASH}.get(image)
+              SCAN_IMAGE:SCAN_HASH,BASELINE_IMAGE:BASELINE_HASH,STATION_IMAGE:STATION_HASH,
+              DISCOVER_IMAGE:DISCOVER_HASH}.get(image)
     if (expected is None or image.is_symlink() or image.resolve()!=image or
             hashlib.sha256(image.read_bytes()).hexdigest()!=expected):
         raise RuntimeError("临时镜像校验不匹配，已停止。")
@@ -59,11 +62,11 @@ def check_fb(call):
             raise RuntimeError(f"Fastboot {key} 与预期不符：{raw[:150]}")
     print("Fastboot: sun / A 槽 / 引导加载器 / PE 分区大小及电量检查通过。",flush=True)
 
-def start(arm=False, android=False, seconds=180, call=run, verify=ensure_image, sleep=time.sleep, ram=False, uefi=False, tested=False, scan=False, baseline=False, station=False):
-    if sum((ram,uefi,tested,scan,baseline,station))>1: raise ValueError("Choose only one image")
-    bench=scan or baseline or station
+def start(arm=False, android=False, seconds=180, call=run, verify=ensure_image, sleep=time.sleep, ram=False, uefi=False, tested=False, scan=False, baseline=False, station=False, discover=False):
+    if sum((ram,uefi,tested,scan,baseline,station,discover))>1: raise ValueError("Choose only one image")
+    bench=scan or baseline or station or discover
     selected=next((image for enabled,image in (
-        (scan,SCAN_IMAGE),(baseline,BASELINE_IMAGE),(station,STATION_IMAGE),
+        (scan,SCAN_IMAGE),(baseline,BASELINE_IMAGE),(station,STATION_IMAGE),(discover,DISCOVER_IMAGE),
         (tested,C8_IMAGE),(ram,RAM_IMAGE),(uefi,UEFI_IMAGE)) if enabled),IMAGE)
     if call is run and not SERIAL:
         raise RuntimeError("Set OP13_SERIAL before connecting a device.")
@@ -86,7 +89,7 @@ def start(arm=False, android=False, seconds=180, call=run, verify=ensure_image, 
             if not re.search(r"Booting[ \t]+OKAY",reply,re.I):
                 raise RuntimeError("未确认引导成功，停止，不自动重试。"+reply[-220:])
             if bench:
-                return ("Q33" if station else "Q32" if scan else "Q28")+" Booting OKAY。保持数据线直连，音量上可取消自动进入 PE。"
+                return ("Q35" if discover else "Q33" if station else "Q32" if scan else "Q28")+" Booting OKAY。保持数据线直连，音量上可取消自动进入 PE。"
             if tested:
                 return "v50 RAM Booting OKAY。选 02 WinPE 测试。仅传报告用 USB-C8，无需扩展坞。"
             if uefi:

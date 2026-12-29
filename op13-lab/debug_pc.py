@@ -79,6 +79,7 @@ def main():
     mode.add_argument("--uefi-link",action="store_true",help="Wait for the preboot UEFI status and echo client")
     mode.add_argument("--tested-usb",action="store_true",help="v50 RAM + C8, tested privately")
     mode.add_argument("--ram-usb",action="store_true",help="Offer one temporary RAM PE boot, then listen")
+    mode.add_argument("--rescan-usb",action="store_true",help="Q35 RAM with local rescan and touch recovery")
     mode.add_argument("--station-usb",action="store_true",help="Q33 RAM scan and optional local network connection")
     mode.add_argument("--scan-usb",action="store_true",help="Q32 RAM scan with C11, requires the matching local image")
     mode.add_argument("--quick-usb",action="store_true",help="Offer to stage C8 on the designated stick, then receive")
@@ -87,31 +88,32 @@ def main():
     opt=p.parse_args()
     if not 1<=opt.seconds<=7200: p.error("seconds: 1..7200")
     print("\n一加 13   /   USB-C 与 Wi-Fi 调试台\n")
-    command="n" if opt.station_usb else "s" if opt.scan_usb else "t" if opt.tested_usb else "u" if opt.uefi_link else "r" if opt.ram_usb else "quick" if opt.quick_usb else "5" if opt.usb else "1" if opt.listen else input(
-        "1 只接收网线或 U 盘报告（默认）\n2 临时进入 v43 PE，随后接收报告\n3 读最新一次有线报告\n4 从 U 盘导入已有报告\n5 WinPE 直连收报告（C8–C11，无需扩展坞）\n6 查看最近一次 USB-C 报告\n7 校验并复制 C8 到原 U 盘，然后等待 USB-C 报告\n8 临时引导 v43 后等待 USB-C 报告\n9 USB-C 连续采样 10 帧（C8–C11）\nS 临时启动 Q32，查看 2.4 GHz 热点列表（250%）\nN 临时启动 Q33，手动连接实验（250%）\nB 复测早期 Q28 扫描版\nT 临时启动已实测的 v50 RAM，接收 C8 报告\nR 临时启动 v51 RAM，测试 Q5 和 USB\nU 仅等待高级工具中的 UEFI 直连\nW 复制 Q5 到原测试盘，保留旧文件\n其他键退出\n\n请选择：").strip() or "1"
+    command="f" if opt.rescan_usb else "n" if opt.station_usb else "s" if opt.scan_usb else "t" if opt.tested_usb else "u" if opt.uefi_link else "r" if opt.ram_usb else "quick" if opt.quick_usb else "5" if opt.usb else "1" if opt.listen else input(
+        "1 只接收网线或 U 盘报告（默认）\n2 临时进入 v43 PE，随后接收报告\n3 读最新一次有线报告\n4 从 U 盘导入已有报告\n5 WinPE 直连收报告（C8–C11，无需扩展坞）\n6 查看最近一次 USB-C 报告\n7 校验并复制 C8 到原 U 盘，然后等待 USB-C 报告\n8 临时引导 v43 后等待 USB-C 报告\n9 USB-C 连续采样 10 帧（C8–C11）\nF 临时启动 Q35，重新扫描、连接和触控恢复（250%）\nS 临时启动 Q32，查看 2.4 GHz 热点列表（250%）\nN 临时启动 Q33，手动连接实验（250%）\nB 复测早期 Q28 扫描版\nT 临时启动已实测的 v50 RAM，接收 C8 报告\nR 临时启动 v51 RAM，测试 Q5 和 USB\nU 仅等待高级工具中的 UEFI 直连\nW 复制 Q5 到原测试盘，保留旧文件\n其他键退出\n\n请选择：").strip() or "1"
     command=command.lower()
     if command=="u":
         sys.path.insert(0,str(Path(__file__).resolve().parent/"usb-c"))
         import uefi_link
         if not uefi_link.listen(min(opt.seconds,1800)):raise SystemExit(1)
         return
-    if command in ("5","6","7","8","9","quick","w","r","t","s","b","n"):
+    if command in ("5","6","7","8","9","quick","w","r","t","s","b","n","f"):
         sys.path.insert(0,str(Path(__file__).resolve().parent/"usb-c"))
         import host_link
         if command=="w":
             import transfer
             transfer.ask(wifi=True)
             return
-        if command in ("s","b","n"):
+        if command in ("s","b","n","f"):
             label,image,arg={"s":("Q32",boot_once.SCAN_IMAGE,"scan"),
                              "b":("Q28",boot_once.BASELINE_IMAGE,"baseline"),
-                             "n":("Q33",boot_once.STATION_IMAGE,"station")}[command]
+                             "n":("Q33",boot_once.STATION_IMAGE,"station"),
+                             "f":("Q35",boot_once.DISCOVER_IMAGE,"discover")}[command]
             if not image.is_file():
                 print(f"缺少本机的 {label} RAM 镜像，未重启。构建路径见操作指南。")
                 return
             print(f"将临时引导一次 {label}，需匹配的 PE 01。请保存工作，直连电脑，不接扩展坞。")
             print("安卓会重启到 Fastboot。自动阶段只测扫描和 USB，不刷分区、不切槽。实验版可能卡住。")
-            if command=="n":
+            if command in ("n","f"):
                 print("仅在手机点「连接」后加载 PE 网卡。密码只在手机输入，不要发给他人。")
             print("扫描失败或中止且没有热点时，收到确认可能自动重启。关闭直连窗口可取消。")
             if input("本次同意请输入 Y 后回车：").strip().lower()!="y": return
@@ -119,6 +121,7 @@ def main():
             print(result)
             if "Booting OKAY" not in result:return
             print("电脑正在等两帧结果。正常扫描结束后手机会留在 PE。")
+            if command=="f":print("先打开热点。手机显示通信通过后关闭 USB 窗口，需要时点「重新扫描」。")
             if command in ("s","n"):print("手机确认通信通过后，关闭 USB 窗口，在 Wi-Fi 结果页点「查看热点」。")
             if not host_link.listen(opt.seconds,2):raise SystemExit(1)
             return

@@ -38,7 +38,7 @@ class Fake:
         if args[2]=="getvar":
             want=self.slot if args[3]=="current-slot" else getattr(self,"unlocked","yes") if args[3]=="unlocked" else boot.VARS[args[3]]
             return f"{args[3]}: {want}\nFinished. Total time: 0.002s"
-        if args[2:] in (("boot",str(boot.IMAGE)),("boot",str(boot.RAM_IMAGE)),("boot",str(boot.UEFI_IMAGE)),("boot",str(boot.C8_IMAGE)),("boot",str(boot.SCAN_IMAGE)),("boot",str(boot.BASELINE_IMAGE)),("boot",str(boot.STATION_IMAGE))):
+        if args[2:] in (("boot",str(boot.IMAGE)),("boot",str(boot.RAM_IMAGE)),("boot",str(boot.UEFI_IMAGE)),("boot",str(boot.C8_IMAGE)),("boot",str(boot.SCAN_IMAGE)),("boot",str(boot.BASELINE_IMAGE)),("boot",str(boot.STATION_IMAGE)),("boot",str(boot.DISCOVER_IMAGE))):
             return "Booting            OKAY [  0.372s]\nFinished."
         raise AssertionError("Unexpected command")
     def writes(self):
@@ -116,6 +116,19 @@ class BootTests(unittest.TestCase):
         self.assertRaises(ValueError,self.run_kit,Fake(),scan=True,baseline=True)
         self.assertRaises(ValueError,self.run_kit,Fake(),ram=True,baseline=True)
         self.assertNotEqual(boot.SCAN_HASH,boot.BASELINE_HASH)
+
+    def test_discover_boot(self):
+        for mode in ("android","fastboot"):
+            f=Fake(mode)
+            verified=[]
+            self.assertIn("Q35 Booting OKAY",self.run_kit(f,discover=True,verify=verified.append))
+            self.assertEqual(verified,[boot.DISCOVER_IMAGE]*2)
+            self.assertEqual(f.writes(),["reboot","boot"] if mode=="android" else ["boot"])
+        f=Fake()
+        f.unlocked="no"
+        self.assertRaises(RuntimeError,self.run_kit,f,discover=True,verify=lambda _:None)
+        self.assertFalse(f.writes())
+        self.assertRaises(ValueError,self.run_kit,f,station=True,discover=True)
 
     def test_station_boot(self):
         for mode in ("android","fastboot"):
