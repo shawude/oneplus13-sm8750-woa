@@ -77,9 +77,9 @@ $cert = $env:OP13_SIGN_SHA1
 1. 对照 [Q 版本表](op13-lab/V51.md) 选择配置。Q5 用 `ordered`，Q12 用 `scanrings`，Q13 用 `scanfull`，Q14 用 `compact`。驱动输出位于 `PianoWcn7860/out/<tag>/`。
 2. 核对签名、驱动哈希与构建清单。自己的签名会改变产物哈希。将已复核的本地驱动哈希更新到 `wifi_catalog.py` 对应条目，在当前 PowerShell 会话设置 `$env:OP13_WIFI_BENCH = 'Q14'`，再运行 `& $py .\op13-lab\build.py`。
 3. `build.py` 的 x64 自测使用 `lan-debug/reports/` 下的本地回放样本。ARM64 程序还依赖本机固件。缺少这些文件时，应先补齐本地输入。不要用空样本替代，也不要绕过文件校验。
-4. 复核应用内嵌驱动、资源、ARM64 导入与程序哈希。在 `wifi_catalog.py` 填写复核后的应用哈希，电脑端按同一清单识别驱动。C8 包沿用 `transfer.py` 的配置。C9 用 `--usb-retry`，C10 用 `--usb-c10`，二者互斥且只在 `--wifi-bench` 下有效。在 `build_pe.py` 核对所选 USB 程序的哈希，未指定时仍打包 C8。
+4. 复核应用内嵌驱动、资源、ARM64 导入与程序哈希。在 `wifi_catalog.py` 填写复核后的应用哈希，电脑端按同一清单识别驱动。C8 包沿用 `transfer.py` 的配置。C9 用 `--usb-retry`，C10 用 `--usb-c10`，C11 用 `--usb-c11`。三个选项互斥且只在 `--wifi-bench` 下有效。在 `build_pe.py` 核对所选 USB 程序的哈希，未指定时仍打包 C8。
 
-Q16 `pjzstock` 对照 Q15 测试原机文件，Q17 至 Q20 继续使用这一组文件。`op13-lab/out/pjz110-local/peach/` 需要本机的 `bdwlan.elf` 和 `regdb.bin`，其余五个沿用 `lan-debug/peach/` 下与原机一致的文件。[输入清单](op13-lab/peach_inputs.py) 对七个文件逐一校验。文件缺失或摘要不同会停止构建，不会退回旧文件。不要跨机型套用板级配置。默认 Q5 和原有测试包沿用各自的输入。
+Q16 `pjzstock` 对照 Q15 测试原机文件，Q17 至 Q21 继续使用这一组文件。`op13-lab/out/pjz110-local/peach/` 需要本机的 `bdwlan.elf` 和 `regdb.bin`，其余五个沿用 `lan-debug/peach/` 下与原机一致的文件。[输入清单](op13-lab/peach_inputs.py) 对七个文件逐一校验。文件缺失或摘要不同会停止构建，不会退回旧文件。不要跨机型套用板级配置。默认 Q5 和原有测试包沿用各自的输入。
 
 [USB 构建脚本](op13-lab/usb-c/build_link.py) 会检查微软原版文件、过滤驱动、INF、CAT 和输入清单。`extract_usb.py` 可用本地完整 ARM64 ISO 与原始 PE 比对相关文件，`--copy-missing` 只补缺失项。不要混用不同版本的系统驱动。
 
@@ -92,7 +92,9 @@ $env:OP13_WIFI_BENCH = 'Q14'
 & $py .\op13-lab\build_pe.py --from-01 --wifi-bench --usb-retry --name pe-bench-q14
 ```
 
-示例复现 Q14 和 C9。测试 C10 时换用 `--usb-c10`。Q20 的驱动配置是 `supply`，目录名为 `q20-supply`，联测输出另选 `pe-bench-q20`。请在应用、PE 和差分三个阶段使用同一版本。
+C11 的过滤驱动使用 Git 在临时副本中应用 [session-watch.patch](op13-lab/usb-c/session-watch.patch)，额外依赖 [SessionWatch.h](op13-lab/usb-c/SessionWatch.h)。请保留源目录中的 C8 基线文件。`build_link.py --tag C11` 会在生成签名包和复查输入清单时使用相同的临时副本流程，旧包的输入保持不变。
+
+示例复现 Q14 和 C9。测试 C10 时换用 `--usb-c10`。Q20 对应 `supply`、`q20-supply` 和 `pe-bench-q20`。Q21 对应 `reverse`、`q21-reverse` 和 `pe-bench-q21`。请在应用、PE 和差分三个阶段使用同一版本。
 
 确认上一步成功后再生成差分。`make_ram_delta.py` 的默认目标是 `pe-ram-05`。做其他版本时，显式传入本轮的源镜像和输出目录，避免引用上一次的文件。
 
