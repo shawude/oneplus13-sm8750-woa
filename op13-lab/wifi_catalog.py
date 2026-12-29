@@ -89,6 +89,14 @@ PROFILES = {
         "a883316beb6b5f6ba19493d5cdee4e8b602d6f6e0366537fab7028c8843fd0b0",
         "16019a58b4a5329ac341138c4b8ea5d45ea5c71bdd918e32132b1e34d938d79c",
         "先填充共享队列再交给固件", stock=True),
+    "Q24": Profile("macorder",
+        "287339f70146468e96d6465cf9bee30aa58623b9ac2d68b2329cab700cbd0512",
+        "9dca1fec0421f449c73f8b10f4d32597068192190237567601f7cfe74ca01480",
+        "核对 MAC 指针并保留首次过滤器错误", stock=True),
+    "Q25": Profile("upper5",
+        "5bf3612a0f845b6ab9ec149d48947a8d4b8978c3e089f91e1bb3fb6ccaf90924",
+        "33b9f7a0a8b3c166bfcaba6b7da07412f9adfee3ee1c25a2a85c74617af9b349",
+        "仅用第二条 MAC 路径被动扫描高频段", stock=True),
 }
 BY_DRIVER = {row.driver:tag for tag,row in PROFILES.items()}
 if len(BY_DRIVER)!=len(PROFILES):

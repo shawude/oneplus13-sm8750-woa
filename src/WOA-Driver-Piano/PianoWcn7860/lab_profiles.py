@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5")
 
 
 def replace(text, old, new, count=1):
@@ -1238,6 +1238,180 @@ def prefill_supply(text):
     return text[:start]+new+text[end:]
 
 
+def first_filter_error(text):
+    """The second filter must not overwrite the first transport error."""
+    # wifi7/dp_rx.c and dp_rx.c have different local headers with the same
+    # name. Resolve the generated wifi7 copy against its actual upstream path.
+    for name in ('dp_rx.h', 'hal_qcn9274.h', 'hal_wcn7850.h', 'hal_qcc2072.h'):
+        text = replace(text, f'#include "{name}"', f'#include "wifi7/{name}"')
+    for name in ('dp_tx.h','peer.h'):
+        text = replace(text, f'#include "../{name}"', f'#include "{name}"')
+    a = text.index('int ath12k_dp_rxdma_ring_sel_config_qcc2072(')
+    b = text.index('\n}',a)
+    part = replace(text[a:b], '&tlv_filter);', '''&tlv_filter);
+		if (ret && ab->id.device == 0x110e)
+			return ret;''')
+    return text[:a]+part+text[b:]
+
+
+def mac_cursors(text):
+    """Read the MAC producer as well as the consumer. Do not read payloads."""
+    marker = 'void op13_scan_trace(struct ath12k_base *ab, int point, int rc)'
+    helper = r'''/* OP13 MAC cursors begin */
+static int op13_get_mac_cursors(struct hal_srng *s, u32 *head, u32 *tail)
+{
+	if (!s->initialized || s->ring_dir != HAL_SRNG_DIR_SRC ||
+	    !(s->flags & HAL_SRNG_FLAGS_LMAC_RING) || !s->u.src_ring.hp_addr ||
+	    !s->u.src_ring.tp_addr || s->entry_size != 2 || !s->num_entries ||
+	    s->ring_size / 2 != s->num_entries || s->ring_size % 2)
+		return 0;
+	dma_rmb();
+	u32 h = READ_ONCE(*s->u.src_ring.hp_addr);
+	u32 t = READ_ONCE(*s->u.src_ring.tp_addr);
+	if (h >= s->ring_size || t >= s->ring_size || ((h | t) & 1))
+		return 0;
+	*head = h / 2;
+	*tail = t / 2;
+	return 1;
+}
+/* OP13 MAC cursors end. */
+'''
+    text = replace(text, marker, helper+marker)
+    mark = '\t\t    point, write, read, rxhead, rxtail, ab->ce.ce_pipe[2].buf_sz, peak, dropped);'
+    return replace(text,mark,mark+r'''
+	if (point > 0 && ab->hw_params->rx_mac_buf_ring &&
+	    ab->hw_params->num_rxdma_per_pdev == 2) {
+		struct ath12k_dp *dp = ath12k_ab_to_dp(ab);
+		u32 i = dp->rx_mac_buf_ring[0].ring_id;
+		u32 j = dp->rx_mac_buf_ring[1].ring_id;
+		u32 h0=0,t0=0,h1=0,t1=0;
+		int ok = i==161 && j==169 && j < ARRAY_SIZE(ab->hal.srng_list) &&
+			op13_get_mac_cursors(&ab->hal.srng_list[i],&h0,&t0) &&
+			op13_get_mac_cursors(&ab->hal.srng_list[j],&h1,&t1);
+		ath12k_info(ab, "rx_fill mac_pt=%d valid=%d m0=%u/%u m1=%u/%u\n",
+			    point, ok, h0, t0, h1, t1);
+	}''')
+
+
+def op13_one_rx_path(text, signature):
+    """Select only the second MAC for the isolated upper-5 GHz scan."""
+    a = text.index(signature)
+    b = text.index('\n}',a)
+    fn = text[a:b]
+    marker = "for (i = 0; i < ab->hw_params->num_rxdma_per_pdev; i++) {"
+    indent = "\t\t\t" if "op13_mac_pairs" in signature else "\t\t"
+    fn = replace(fn, marker, marker+"\n"+indent+"""if (ab->id.device == 0x110e && i != 1)
+"""+indent+"\tcontinue;")
+    return text[:a]+fn+text[b:]
+
+
+def upper_filter_source(text):
+    return op13_one_rx_path(text, "int ath12k_dp_rxdma_ring_sel_config_qcc2072(")
+
+
+def upper_setup_source(text):
+    text = op13_one_rx_path(text, "static int op13_mac_pairs(")
+    marker = "\top13_rings = OP13_BUSY;"
+    return replace(text,marker,r'''	if (!ab->hw_params->rx_mac_buf_ring ||
+	    ab->hw_params->num_rxdma_per_pdev != 2 ||
+	    ath12k_ab_to_dp(ab)->rx_mac_buf_ring[1].ring_id != 169)
+		return -EINVAL;
+''' + marker)
+
+
+def upper_scan(text):
+    """A passive receive-only experiment, narrowed to enabled channels 149..165."""
+    marker = 'static int ath12k_mac_initiate_hw_scan('
+    helper = r'''static int op13_upper_channels(struct ath12k_wmi_scan_req_arg *arg,
+			       struct ieee80211_channel **list, int n)
+{
+	if (!arg || !list || n <= 0 || !arg->chan_list ||
+	    arg->num_chan != (u32)n || arg->extraie.len)
+		return -EINVAL;
+
+	unsigned available = 0, count = 0;
+	for (int i = 0; i < n; i++) {
+		const struct ieee80211_channel *ch = list[i];
+		if (!ch || ch->band != NL80211_BAND_5GHZ ||
+		    (ch->flags & (IEEE80211_CHAN_DISABLED | IEEE80211_CHAN_RADAR)))
+			continue;
+		u32 freq = ch->center_freq;
+		if (freq < 5745 || freq > 5825 || (freq - 5745) % 20)
+			continue;
+		unsigned bit = 1U << ((freq - 5745) / 20);
+		if (!(available & bit)) {
+			arg->chan_list[count++] = freq;
+			available |= bit;
+		}
+	}
+	arg->num_chan = count;
+	if (!arg->num_chan)
+		return -EINVAL;
+	arg->num_ssids = 0;
+	arg->n_probes = 0;
+	arg->scan_f_passive = 1;
+	arg->scan_f_strict_passive_pch = 1;
+	arg->scan_f_bcast_probe = 0;
+	arg->scan_f_force_active_dfs_chn = 0;
+	arg->scan_f_offchan_mgmt_tx = 0;
+	arg->scan_f_offchan_data_tx = 0;
+	arg->scan_ev_start_failed = 1;
+	arg->scan_ev_foreign_chn_exit = 1;
+	return 0;
+}
+
+'''
+    text = replace(text, marker, helper+marker)
+    a = text.index(marker)
+    b = text.index('\n}',a)
+    fn = text[a:b]
+    fn = replace(fn,"\tret = ath12k_start_scan(ar, arg);",r'''	if (ar->ab->id.device == 0x110e) {
+		ret = op13_upper_channels(arg, chan_list, n_channels);
+		ath12k_info(ar->ab, "rx_fill passive mac=1 enabled=%u rc=%d\n",
+			    arg->num_chan, ret);
+	} else {
+		ret = 0;
+	}
+	if (!ret)
+		ret = ath12k_start_scan(ar, arg);''')
+    # No second background scan on an unconfigured path; retain all
+    # channel and regulatory restrictions from the board/firmware.
+    fn = replace(fn, "if (ret && ar->ab->id.device == 0x110e) {",
+                  "if (ar->ab->id.device == 0x110e) {")
+    return text[:a]+fn+text[b:]
+
+
+def upper_scan_wire(text):
+    first = text.index("int ath12k_wmi_send_scan_start_cmd(")
+    last = text.index("\n}",first)
+    fn = text[first:last]
+    marker = '\tlen = sizeof(*cmd);'
+    fn = replace(fn,marker,r'''	if (ar->ab->id.device == 0x110e) {
+		if (!arg->scan_f_passive || !arg->scan_f_strict_passive_pch ||
+		    arg->n_probes || arg->num_ssids || arg->scan_f_bcast_probe ||
+		    arg->scan_f_force_active_dfs_chn || arg->scan_f_offchan_mgmt_tx ||
+		    arg->scan_f_offchan_data_tx || arg->extraie.len ||
+		    !arg->num_chan || arg->num_chan > 5 || !arg->chan_list)
+			return -EINVAL;
+		for (i = 0; i < arg->num_chan; ++i) {
+			u32 f = arg->chan_list[i];
+			if (f < 5745 || f > 5825 || (f - 5745) % 20)
+				return -EINVAL;
+		}
+	}
+
+''' + marker)
+    marker = '\tath12k_wmi_copy_scan_event_cntrl_flags(cmd, arg);'
+    fn = replace(fn,marker,marker+r'''
+	if (ar->ab->id.device == 0x110e) {
+		cmd->scan_priority = cpu_to_le32(arg->scan_priority);
+		ath12k_info(ar->ab, "rx_fill scan_wire channels=%u flags=%x events=%x probes=%u\n",
+			    arg->num_chan, le32_to_cpu(cmd->scan_ctrl_flags),
+			    le32_to_cpu(cmd->notify_scan_events), arg->n_probes);
+	}''')
+    return text[:first]+fn+text[last:]
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -1254,14 +1428,17 @@ def stage(root, out, profile):
         if new == old:
             raise ValueError(f"Empty transformation {f}")
         # Keep source-relative includes working through -I<original-dir>.
-        dst = folder / f.name
+        dst = folder / ("wifi7_"+f.name if f.parent.name=="wifi7" else f.name)
+        if dst.exists(): raise ValueError(f"Generated name collision: {dst.name}")
         dst.write_bytes(new.encode("utf-8"))
         edits[f] = dst
         diff.extend(difflib.unified_diff(old.splitlines(True), new.splitlines(True),
-                                        f.relative_to(root).as_posix(), "generated/"+f.name))
+                                        f.relative_to(root).as_posix(), "generated/"+dst.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    primed = profile == "primed"
+    upper5 = profile == "upper5"
+    macorder = upper5 or profile == "macorder"
+    primed = macorder or profile == "primed"
     destfirst = primed or profile == "destfirst"
     reverse = destfirst or profile == "reverse"
     supply = reverse or profile == "supply"
@@ -1287,12 +1464,15 @@ def stage(root, out, profile):
         if polling: traced = polled_board(traced)
         return paired_board(traced) if paired else traced
     edit(root / "PianoWcn7860.cpp", board)
+    if macorder:
+        edit(src / "wifi7" / "dp_rx.c", lambda s: upper_filter_source(first_filter_error(s)) if upper5 else first_filter_error(s))
     if wrppage:
         edit(src / "hal.c", page_wrp)
     if delayed:
         def mac(s):
             result = scan_progress(s) if scanfull else call_scan_rings(s) if scanrings else scan_refill(s)
-            return observe_start(result) if postlast else result
+            if postlast: result = observe_start(result)
+            return upper_scan(result) if upper5 else result
         edit(src / "mac.c", mac)
     if ce2room:
         edit(src / "ce.c", ce_reply_space)
@@ -1303,7 +1483,9 @@ def stage(root, out, profile):
             if scanfull: result = scan_events(result)
             if ce2room: result = scan_io(result)
             if ringack: result = wmi_echo(result)
-            return trace_control_steps(result) if eachring else result
+            if eachring: result = trace_control_steps(result)
+            if macorder: result = mac_cursors(result)
+            return upper_scan_wire(result) if upper5 else result
         edit(src / "wmi.c", wmi)
     if ordered:
         edit(ath / "src" / "nw_mac80211.c", defer_station)
@@ -1335,9 +1517,10 @@ def stage(root, out, profile):
         if ringack: traced = ring_echo(traced)
         if eachring: traced = summarize_setup(traced)
         if supply: traced = prime_after_common(traced)
-        if reverse: traced = second_mac_first(traced)
+        if reverse and not macorder: traced = second_mac_first(traced)
         if destfirst: traced = prepare_status_first(traced)
-        return prefill_supply(traced) if primed else traced
+        if primed: traced = prefill_supply(traced)
+        return upper_setup_source(traced) if upper5 else traced
     edit(src / "dp_rx.c", rx)
     if aligned:
         edit(src / "dp_mon.c", lambda s: align_rx(s, True))
