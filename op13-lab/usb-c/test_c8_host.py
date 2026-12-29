@@ -56,7 +56,8 @@ class Host8(unittest.TestCase):
                            ("Q31",b"b26efc360d584e6813946cb4fe2850ace26ee0905769367df7e132a18fd054d5"),
                            ("Q32",b"0b8916e6553dc90c56ecfffe10463785b106da1d384d63683950c36a8d318144"),
                            ("Q33",b"1f97ee98dde0011c2149a5305f56dd862a58a88c14e2fe8c4e4e235b0fb98c5e"),
-                           ("Q34",b"a8041e9f8e0e325b6991ff0118decd5f42843481d2596e8202132d389bbd095a")]:
+                           ("Q34",b"a8041e9f8e0e325b6991ff0118decd5f42843481d2596e8202132d389bbd095a"),
+                           ("Q35",b"5dbd3da1e78c4ba25afc7d60d3701235005ed41220b72cc97faca9f42ed24ab3")]:
             body=h.parse(frame().replace(Q5,digest))
             message=h.wifi_info(body)
             self.assertIn(tag,message)

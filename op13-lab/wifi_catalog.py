@@ -137,6 +137,10 @@ PROFILES = {
         "a8041e9f8e0e325b6991ff0118decd5f42843481d2596e8202132d389bbd095a",
         "a1a158f404b3e0a53f749d95d97eca586e854fa8c05c469be7b527fc3f6970ef",
         "触控恢复、手动重新扫描与热点连接", stock=True, display250=True, nearby=True, station=True, rescan=True),
+    "Q35": Profile("discover",
+        "5dbd3da1e78c4ba25afc7d60d3701235005ed41220b72cc97faca9f42ed24ab3",
+        "48bc2c898e07054c77ed268c1ee9e0494102429747e0ac0e47e85ca8ab65d37c",
+        "热点发现：延长首次监听，手动重扫时请求常规广播", stock=True, display250=True, nearby=True, station=True, rescan=True),
 }
 BY_DRIVER = {row.driver:tag for tag,row in PROFILES.items()}
 if len(BY_DRIVER)!=len(PROFILES):

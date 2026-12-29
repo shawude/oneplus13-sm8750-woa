@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5", "fwreturn", "dualrx", "primary", "plainrx", "twopool", "singlemac", "nearby", "station", "rescan")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5", "fwreturn", "dualrx", "primary", "plainrx", "twopool", "singlemac", "nearby", "station", "rescan", "discover")
 
 
 def replace(text, old, new, count=1):
@@ -2005,6 +2005,80 @@ def refresh_board(text):
                    "            if (s_scan_done) {\n                s_scan_done = 0;")
 
 
+def discover_mac(text):
+    """Longer first listen, normal wildcard discovery only on a user rescan."""
+    a=text.index("static int op13_dual_channels(")
+    b=text.index("\n}",a)
+    fn=text[a:b]
+    marker="\tunsigned available = 0, count = 0;"
+    fn=replace(fn,marker,r'''	/* The first scan stays passive. A second request is available only
+	 * after the user asks the idle station to refresh the nearby list. */
+	bool active = arg->scan_id != ATH12K_SCAN_ID && arg->num_ssids == 1 &&
+		      arg->ssid[0].ssid_len == 0;
+	u32 allowed = 0, restricted = 0;
+'''+marker)
+    marker="\t\tif (!(available & bit)) {"
+    fn=replace(fn,marker,r'''		if (ch->flags & IEEE80211_CHAN_NO_IR)
+			restricted |= bit;
+		else
+			allowed |= bit;
+'''+marker)
+    marker="\targ->num_chan = count;"
+    fn=replace(fn,marker,r'''	allowed &= ~restricted;
+	active = active && allowed;
+	if (active) {
+		unsigned used = 0;
+		for (unsigned i=0;i<count;i++) {
+			u32 f = arg->chan_list[i];
+			if (op13_channel_mask(f) & allowed)
+				arg->chan_list[used++] = f;
+		}
+		count=used;
+	}
+'''+marker)
+    fn=replace(fn,"\targ->num_ssids = 0;\n\targ->n_probes = 0;\n\targ->scan_f_passive = 1;",r'''	arg->dwell_time_passive = 350;
+	arg->num_ssids = active ? 1 : 0;
+	arg->n_probes = active ? 2 : 0;
+	arg->scan_f_passive = !active;
+	if (active) {
+		memset(&arg->ssid[0],0,sizeof(arg->ssid[0]));
+		arg->scan_f_filter_prb_req = 1;
+		arg->scan_f_ofdm_rates = 1;
+		arg->dwell_time_active = 100;
+		arg->dwell_time_active_2g = 100;
+	}''')
+    fn=replace(fn,"\targ->scan_f_bcast_probe = 0;","\targ->scan_f_bcast_probe = active;")
+    text=text[:a]+fn+text[b:]
+    return replace(text,"rx_fill passive mac=0 enabled=","rx_fill discover mac=0 enabled=")
+
+
+def discover_wire(text):
+    a=text.index("int ath12k_wmi_send_scan_start_cmd(")
+    b=text.index("\n}",a)
+    fn=text[a:b]
+    old=r'''		if (!arg->scan_f_passive || !arg->scan_f_strict_passive_pch ||
+		    arg->n_probes || arg->num_ssids || arg->scan_f_bcast_probe ||'''
+    fn=replace(fn,old,r'''		bool active = !arg->scan_f_passive;
+		if (active) {
+			if (arg->scan_id == ATH12K_SCAN_ID || !arg->scan_f_bcast_probe ||
+			    arg->num_ssids != 1 || arg->ssid[0].ssid_len ||
+			    arg->n_probes != 2 || arg->num_bssid != 1 ||
+			    memcmp(arg->bssid_list[0].addr, "\xff\xff\xff\xff\xff\xff",6))
+				return -EINVAL;
+		} else if (arg->n_probes || arg->num_ssids || arg->scan_f_bcast_probe) {
+			return -EINVAL;
+		}
+		if (!arg->scan_f_strict_passive_pch ||''')
+    fn=replace(fn,"\t\t\tseen |= bit;",r'''			const struct ieee80211_channel *ch =
+				ieee80211_get_channel(ath12k_ar_to_hw(ar)->wiphy,arg->chan_list[i]);
+			if (!ch || ch->band != NL80211_BAND_2GHZ ||
+			    (ch->flags & (IEEE80211_CHAN_DISABLED | IEEE80211_CHAN_RADAR)) ||
+			    (active && (ch->flags & IEEE80211_CHAN_NO_IR)))
+				return -EINVAL;
+			seen |= bit;''')
+    return text[:a]+fn+text[b:]
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -2029,7 +2103,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+dst.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    rescan = profile == "rescan"
+    discover = profile == "discover"
+    rescan = discover or profile == "rescan"
     station = rescan or profile == "station"
     nearby = station or profile == "nearby"
     singlemac = profile == "singlemac"
@@ -2082,6 +2157,7 @@ def stage(root, out, profile):
         def mac(s):
             result = scan_progress(s) if scanfull else call_scan_rings(s) if scanrings else scan_refill(s)
             if postlast: result = observe_start(result)
+            if discover: return discover_mac(refresh_ids(primary_band(dual_scan(result))))
             if rescan: return refresh_ids(primary_band(dual_scan(result)))
             if primary and not singlemac: return primary_band(dual_scan(result))
             if dualrx: return dual_scan(result)
@@ -2103,6 +2179,7 @@ def stage(root, out, profile):
             elif dualrx: result = dual_wire(result)
             elif upper5: result = upper_scan_wire(result)
             if rescan: result = ignore_stale_scan(result)
+            if discover: result = discover_wire(result)
             if fwreturn: result = mac_slot_counts(result)
             return count_shared(result) if twopool else result
         edit(src / "wmi.c", wmi)
