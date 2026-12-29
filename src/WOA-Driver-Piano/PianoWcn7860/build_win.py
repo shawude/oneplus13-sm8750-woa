@@ -113,7 +113,7 @@ def main():
     for entry in BOARD:
         f = BASE / entry
         flags = [*FLAGS, "-I", BASE, "-I", ATH / "include"]
-        if args.profile in ("polled","ordered","paired","windowed","credit","scanfill","modeack","wrppage","scanrings","scanfull","compact","postlast","pjzstock","ce2room","ringack","eachring","supply","reverse","destfirst","primed","macorder","upper5","fwreturn","dualrx","primary","plainrx"):
+        if args.profile in ("polled","ordered","paired","windowed","credit","scanfill","modeack","wrppage","scanrings","scanfull","compact","postlast","pjzstock","ce2room","ringack","eachring","supply","reverse","destfirst","primed","macorder","upper5","fwreturn","dualrx","primary","plainrx","twopool"):
             flags += ["-DOP13_RX_POLL=1"]
         if f.suffix == ".cpp":
             flags += ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics"]

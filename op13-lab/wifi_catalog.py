@@ -113,6 +113,10 @@ PROFILES = {
         "4e0fcc1215106785360d5328ac3ab9a1ea71ad3cec5be63462d5c9ca7d3685ba",
         "1a0292fa428eba1670975a5232732b9b7b459ec5037fea44aa8cc6be3f445637",
         "双频预填，使用 52 字节接收队列配置", stock=True),
+    "Q30": Profile("twopool",
+        "35f5617abe9ffd2ac710dfe638d95cb101afc03064f372e753c786c794bf03b9",
+        "49c00cbe23e142a1625795da2953b1665b9424e76288d814d56b1c61f0d8b9b3",
+        "两条 512 项 MAC 队列共用 1024 项缓冲池", stock=True),
 }
 BY_DRIVER = {row.driver:tag for tag,row in PROFILES.items()}
 if len(BY_DRIVER)!=len(PROFILES):

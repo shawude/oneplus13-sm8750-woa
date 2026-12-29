@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5", "fwreturn", "dualrx", "primary", "plainrx")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5", "fwreturn", "dualrx", "primary", "plainrx", "twopool")
 
 
 def replace(text, old, new, count=1):
@@ -1644,6 +1644,24 @@ def plain_htt(text):
                    "bool extended = op13_extended_setup(ab, dp) && !op13_short_setup(ab, ring_id, ring_type);")
 
 
+def two_mac_supply(text):
+    """Give both 512-entry receivers one shared 1024-entry supply on the large arena."""
+    text=replace(text,"int refill_entries = full ? 512 :", "int refill_entries = full ? 1024 :")
+    text=replace(text,"/* OnePlus 13 Peach only. The 512/128 layout was for a smaller\n"
+                      "\t * contiguous DMA window. Never enlarge only one side of the pair. */",
+                      "/* OnePlus 13: keep the 2:1 host supply to per-MAC ratio of the full layout. */")
+    return replace(text,"rx_fill plan=%d mac=%d compact=%d","rx_fill plan=%d mac=%d twopool=%d")
+
+
+def count_shared(text):
+    a=text.index("static int op13_occupied(")
+    b=text.index("\n}",a)
+    fn=replace(text[a:b],"\tif (!s ||", "\tu32 entries = id == 160 ? 1024 : 512;\n\tif (!s ||")
+    fn=replace(fn,"s->num_entries != 512 || s->entry_size != 2 || s->ring_size != 1024",
+                  "s->num_entries != entries || s->entry_size != 2 || s->ring_size != 2 * entries")
+    return text[:a]+replace(fn,"j < 1024","j < 2 * entries")+text[b:]
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -1668,7 +1686,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+dst.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    plainrx = profile == "plainrx"
+    twopool = profile == "twopool"
+    plainrx = twopool or profile == "plainrx"
     primary = profile == "primary"
     dualrx = plainrx or primary or profile == "dualrx"
     fwreturn = dualrx or profile == "fwreturn"
@@ -1731,7 +1750,8 @@ def stage(root, out, profile):
             if primary: result = primary_band(dual_wire(result))
             elif dualrx: result = dual_wire(result)
             elif upper5: result = upper_scan_wire(result)
-            return mac_slot_counts(result) if fwreturn else result
+            if fwreturn: result = mac_slot_counts(result)
+            return count_shared(result) if twopool else result
         edit(src / "wmi.c", wmi)
     if ordered:
         edit(ath / "src" / "nw_mac80211.c", defer_station)
@@ -1760,6 +1780,7 @@ def stage(root, out, profile):
         if delayed: traced = late_seed(traced)
         if scanrings: traced = scan_rings(traced)
         if compact: traced = compact_rings(traced)
+        if twopool: traced = two_mac_supply(traced)
         if postlast: traced = publish_after_config(traced)
         if ringack: traced = ring_echo(traced)
         if eachring: traced = summarize_setup(traced)
