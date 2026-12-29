@@ -148,6 +148,10 @@ Q34 继承 Q33 的连接设置和 250% 缩放，增加单独构建的触控程�
 
 在 [pe_touch.py](op13-lab/pe_touch.py) 中核对基线与两份新文件的 SHA-256。签名应与测试 PE 已信任的触控测试证书匹配。构建只更新独立 WIM 副本的 `\Op13Touch` 目录，不在电脑装载触控驱动。无线驱动、应用和镜像的参数依次为 `rescan`、`q34-rescan`、`Q34` 和 `pe-bench-q34`。使用与 Q33 相同的 USB 和网卡构建选项。
 
+### Q35 热点发现
+
+沿用 Q34 的触控包、网卡和 C11 客户端。选择 `--profile discover --tag q35-discover`，环境变量用 `Q35`，PE 输出目录用 `pe-bench-q35`。用 `check_discover.py` 检查首次被动监听、用户重扫、禁止主动发送的信道和非指定网络的广播搜索。调试台 `F` 只接受相应的本地镜像。
+
 ### 固件直连对照
 
 Q21c 与 Q21 使用同一份 PE 01 元数据和差分，仅固件选项不同。手机上的驱动名称仍显示 Q21。普通镜像与扩展坞版默认保持原有主机行为。源文件见 [dodge.dsc](src/Mu-Silicium/Platforms/OnePlus/dodgePkg/dodge.dsc) 和 [PlatformBootManager.c](src/Mu-Silicium/Silicon/Qualcomm/QcomPkg/Library/PlatformBootManagerLib/PlatformBootManager.c)。
