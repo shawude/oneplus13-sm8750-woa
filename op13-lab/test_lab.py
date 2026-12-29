@@ -38,7 +38,7 @@ class Fake:
         if args[2]=="getvar":
             want=self.slot if args[3]=="current-slot" else getattr(self,"unlocked","yes") if args[3]=="unlocked" else boot.VARS[args[3]]
             return f"{args[3]}: {want}\nFinished. Total time: 0.002s"
-        if args[2:] in (("boot",str(boot.IMAGE)),("boot",str(boot.RAM_IMAGE)),("boot",str(boot.UEFI_IMAGE)),("boot",str(boot.C8_IMAGE)),("boot",str(boot.SCAN_IMAGE)),("boot",str(boot.BASELINE_IMAGE))):
+        if args[2:] in (("boot",str(boot.IMAGE)),("boot",str(boot.RAM_IMAGE)),("boot",str(boot.UEFI_IMAGE)),("boot",str(boot.C8_IMAGE)),("boot",str(boot.SCAN_IMAGE)),("boot",str(boot.BASELINE_IMAGE)),("boot",str(boot.STATION_IMAGE))):
             return "Booting            OKAY [  0.372s]\nFinished."
         raise AssertionError("Unexpected command")
     def writes(self):
@@ -116,6 +116,40 @@ class BootTests(unittest.TestCase):
         self.assertRaises(ValueError,self.run_kit,Fake(),scan=True,baseline=True)
         self.assertRaises(ValueError,self.run_kit,Fake(),ram=True,baseline=True)
         self.assertNotEqual(boot.SCAN_HASH,boot.BASELINE_HASH)
+
+    def test_station_boot(self):
+        for mode in ("android","fastboot"):
+            f=Fake(mode)
+            verified=[]
+            self.assertIn("Q33 Booting OKAY",self.run_kit(f,station=True,verify=verified.append))
+            self.assertEqual(verified,[boot.STATION_IMAGE]*2)
+            self.assertEqual(f.writes(),["reboot","boot"] if mode=="android" else ["boot"])
+        f=Fake("android")
+        f.battery=""
+        self.assertRaises(RuntimeError,self.run_kit,f,station=True,verify=lambda _:None)
+        self.assertFalse(f.writes())
+        self.assertRaises(ValueError,self.run_kit,f,scan=True,station=True)
+        self.assertRaises(ValueError,self.run_kit,f,baseline=True,station=True)
+
+    def test_station_entry(self):
+        import sys
+        from unittest.mock import Mock
+        host=Mock()
+        with tempfile.TemporaryDirectory() as d,patch.dict(sys.modules,{"host_link":host}), \
+             patch.object(sys,"argv",["debug_pc.py","--station-usb","--seconds","360"]), \
+             patch.object(boot,"STATION_IMAGE",Path(d)/"q33.img"),patch.object(boot,"start") as start, \
+             contextlib.redirect_stdout(io.StringIO()):
+            debug_pc.main()
+            start.assert_not_called()
+            boot.STATION_IMAGE.write_bytes(b"test fixture only")
+            with patch("builtins.input",return_value="n"):
+                debug_pc.main()
+            start.assert_not_called()
+            with patch("builtins.input",return_value="y"):
+                start.return_value="Q33 Booting OKAY"
+                debug_pc.main()
+            start.assert_called_once_with(True,True,station=True)
+            host.listen.assert_called_once_with(360,2)
 
     def test_scan_entry(self):
         import sys
