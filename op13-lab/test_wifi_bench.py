@@ -42,7 +42,7 @@ static bool finalResult(WifiSnapshot *s){
     s->source=mode==7?2:1;s->state=mode==8?1:2;s->error=-11;s->count=mode==9?4:0;
     return mode!=11;
 }
-static bool receivedAck(){return mode!=12;}
+static bool receivedAck(){return mode==14?elapsed>=240000:mode!=12;}
 static BOOL fakeTitle(HWND,LPCWSTR){return TRUE;}
 static BOOL fakeWindow(HWND){return mode!=13;}
 static BOOL fakeProcess(LPCWSTR path,LPWSTR command,void*,void*,BOOL inherit,DWORD flags,void*,LPCWSTR,void*,void*){
@@ -66,12 +66,14 @@ extern "C" void entry(){
         CHECK(advance(&p,L"test",L"Y",4)==(mode==0));
         CHECK(clicks==(mode==0)&&elapsed<=400);
     }
-    for(mode=0;mode<=13;mode++){
+    for(mode=0;mode<=14;mode++){
         elapsed=launches=0;
         DWORD r=returnAfterTest(p);
         CHECK(r==(mode==12?12:0));
-        CHECK(launches==((mode==0||(mode>=3&&mode<=6))?1:0));
+        CHECK(launches==((mode==0||mode==14||(mode>=3&&mode<=6))?1:0));
         CHECK(!launches||elapsed>=10000);
+        if(mode==12)CHECK(elapsed==300000);
+        if(mode==14)CHECK(elapsed>=250000);
     }
     ExitProcess(0);
 }'''
@@ -93,5 +95,5 @@ def main():
             imports={(t.dll.lower(),i.name) for t in pe.DIRECTORY_ENTRY_IMPORT for i in t.imports}
         assert imports<={(b'kernel32.dll',i) for i in (b'lstrcmpW',b'ExitProcess')}
         sp.run([out/"model.exe"],cwd=out,check=True,timeout=4)
-    print('PASS: same process, expected label, visibility, cancellation, timeout and no retries')
+    print('PASS: same process, expected label, visibility, cancellation, delayed ACK, timeout and no repeated clicks')
 if __name__=="__main__":main()

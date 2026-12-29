@@ -12,6 +12,9 @@ extern "C" void *memset(void *s,int v,size_t n){auto p=(volatile BYTE*)s;while(n
 extern "C" void *memcpy(void *d,const void *s,size_t n){auto p=(volatile BYTE*)d;auto q=(const BYTE*)s;while(n--)*p++=*q++;return d;}
 static const WCHAR wifi[]=L"X:\\Op13Lab\\OP13-WiFi.exe";
 static const WCHAR usb[]=L"X:\\OP13-Link-" USB_TAG L"\\" USB_TAG L".exe";
+#ifdef OP13_RETURN_ON_FAILURE
+static const WCHAR usbLog[]=L"X:\\OP13-Link-" USB_TAG L"\\status.txt";
+#endif
 static bool running(const WCHAR* name) {
     SC_HANDLE m=OpenSCManagerW(nullptr,nullptr,SC_MANAGER_CONNECT);
     if(!m)return false;
@@ -70,7 +73,7 @@ static bool finalResult(WifiSnapshot *copy=nullptr){
 }
 #ifdef OP13_RETURN_ON_FAILURE
 static bool receivedAck(){
-    HANDLE h=CreateFileW(L"X:\\OP13-Link-" USB_TAG L"\\status.txt",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,
+    HANDLE h=CreateFileW(usbLog,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,
                        nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
     if(h==INVALID_HANDLE_VALUE)return false;
     static WCHAR data[65536];DWORD n=0;
@@ -90,7 +93,9 @@ static DWORD returnAfterTest(PROCESS_INFORMATION &link){
     WifiSnapshot snap={};
     if(!finalResult(&snap)||snap.source!=1||snap.win32||snap.count>0||
         !((snap.state==2&&snap.error!=0)||snap.state==4))return 0;
-    for(int i=0;i<400;++i){
+    // A manual reconnection can complete after the original two-minute
+    // USB attempt. Keep watching the same process, never click Retry.
+    for(int i=0;i<600;++i){
         if(WaitForSingleObject(link.hProcess,500)!=WAIT_TIMEOUT)return 0;
         if(!receivedAck())continue;
         // A bounded, local reboot only on a completed, failed scan. Close
@@ -125,15 +130,22 @@ static DWORD bench(){
     }
     CloseHandle(pi.hProcess);
     if(!finalResult()||!running(L"Op13TouchLive"))return 7;
+#ifdef OP13_RETURN_ON_FAILURE
+    // Never use an ACK left by another instance on this RAM disk.
+    if(GetFileAttributesW(usbLog)!=INVALID_FILE_ATTRIBUTES||GetLastError()!=ERROR_FILE_NOT_FOUND)return 8;
+#endif
     if(!spawn(usb,USB_PIN,&pi))return 8;
-    if(!advance(&pi,L"Op13UsbLab",L"切换到直连模式",180))return 9;
+    if(!advance(&pi,L"Op13UsbLab",L"切换到直连模式",300)){
+        CloseHandle(pi.hProcess);
+        return 9;
+    }
     // Only offered after all controller, dock, touch, pipe and UFX checks.
     bool signaled=advance(&pi,L"Op13UsbLab",L"已连电脑",600);
     DWORD status=signaled?0:10;
 #ifdef OP13_RETURN_ON_FAILURE
     // A user may have completed the physical handshake before the test
     // launcher observed the button. Only a local ACK can allow a reboot.
-    if(signaled||receivedAck())status=returnAfterTest(pi);
+    status=returnAfterTest(pi);
 #endif
     CloseHandle(pi.hProcess);
     return status;
