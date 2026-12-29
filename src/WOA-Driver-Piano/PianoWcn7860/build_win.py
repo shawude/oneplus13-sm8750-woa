@@ -113,6 +113,8 @@ def main():
     for entry in BOARD:
         f = BASE / entry
         flags = [*FLAGS, "-I", BASE, "-I", ATH / "include"]
+        if args.profile in ("polled","ordered"):
+            flags += ["-DOP13_RX_POLL=1"]
         if f.suffix == ".cpp":
             flags += ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics"]
         if f.name == "seh_wrap.c":
@@ -143,6 +145,7 @@ def main():
                 "build_tools_sha256": {name: sha256(BASE / name) for name in ["build_win.py", "lab_profiles.py"]},
                 "test_signed": bool(args.test_cert), "clang": run(clang, "--version").splitlines()[0],
                 "wdk": VER, "link": str(link),
+                "board_dma_header_sha256": sha256(BASE / "WifiDma.h"),
                 "source_sha256": {str(f.relative_to(BASE)): sha256(f) for f, _, _ in jobs}}
     (out / "build.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(f"{image} ({len(data)} bytes) SHA256 {manifest['sha256']}")

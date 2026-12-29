@@ -11,7 +11,11 @@ __declspec(dllimport) int __cdecl wsprintfA(char *, const char *, ...);
 
 static PwDma arena;
 static __declspec(align(4096)) unsigned char sim[64u << 20];
+#if defined(OP13_RX_POLL)
+enum { normal = 4096 - 1,
+#else
 enum { normal = DP_RXDMA_BUF_RING_SIZE - 1,
+#endif
        monitor = 2 * (DP_RXDMA_MON_STATUS_RING_SIZE - 1), total = normal + monitor };
 static struct sk_buff packets[total];
 static unsigned pos;
@@ -34,6 +38,16 @@ static unsigned trial(int fixed) {
     unsigned bad = 0, min_data = 9999, min_mon = 9999;
     pos = 0;
     if (pw_dma_init(&arena, sim + 4096, 0x180001000ULL, sizeof(sim) - 4096)) return 2;
+#ifdef OP13_RX_POLL
+    // Include a live 24 MiB reservation and 512 small control allocations.
+    // Leave the device enough room to send commands with a full RX ring.
+    uint64_t base;
+    void *kept = pw_dma_alloc(&arena, 24u << 20, &base);
+    static void *control[512];
+    if (!kept) return 9;
+    for (unsigned i=0;i<512;++i)
+        if (!(control[i]=pw_dma_alloc(&arena,160+(i%7)*48,&base))) return 10;
+#endif
     for (unsigned i = 0; i < total; ++i) {
         int mon = i >= normal;
         int payload = mon ? RX_MON_STATUS_BUF_SIZE : DP_RX_BUFFER_SIZE;
@@ -61,6 +75,10 @@ static unsigned trial(int fixed) {
     WriteFile(GetStdHandle((unsigned)-11), line, n, &written, 0);
     if (bad != (fixed ? 0u : (unsigned)total) || arena.failures) return 7;
     for (int i = total; i-- > 0; ) kfree_skb(&packets[i]);
+#ifdef OP13_RX_POLL
+    for (int i=511;i>=0;--i) pw_dma_free(&arena,control[i]);
+    pw_dma_free(&arena,kept);
+#endif
     if (arena.count != 1 || arena.allocs != arena.frees || arena.in_use) return 8;
     return 0;
 }

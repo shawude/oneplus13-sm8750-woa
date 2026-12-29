@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered")
 
 
 def replace(text, old, new, count=1):
@@ -124,6 +124,147 @@ def trace_board(text, profile):
     return text
 
 
+def polled_rx(text):
+    """Keep the small layout on constrained pools and on other devices."""
+    marker = "int ath12k_dp_rx_alloc(struct ath12k_base *ab)\n{"
+    text = replace(text, marker, "extern int nw_board_option(const char *name, int fallback);\n\n" + marker)
+    begin = text.index(marker)
+    head, alloc = text[:begin], text[begin:]
+    alloc = replace(alloc, "\tidr_init(&dp->rxdma_mon_buf_ring.bufs_idr);", r'''	/* OnePlus 13 Peach only. The 512/128 layout was for a smaller
+	 * contiguous DMA window. Never enlarge only one side of the pair. */
+	bool full = ab->id.device == 0x110e && ab->hw_params->rx_mac_buf_ring &&
+		    ab->hw_params->num_rxdma_per_pdev == 2 &&
+		    ATH12K_RX_DESC_COUNT(ab) >= 4096 && nw_board_option("rx64", 0);
+	int refill_entries = full ? 4096 : DP_RXDMA_BUF_RING_SIZE;
+	int mac_entries = full ? 2048 : DP_RX_MAC_BUF_RING_SIZE;
+	ath12k_info(ab, "rx_fill plan=%d mac=%d full=%d\n", refill_entries, mac_entries, full);
+	idr_init(&dp->rxdma_mon_buf_ring.bufs_idr);''')
+    alloc = replace(alloc, "DP_RXDMA_BUF_RING_SIZE);", "refill_entries);")
+    alloc = replace(alloc, "DP_RX_MAC_BUF_RING_SIZE);", "mac_entries);")
+    # The source ring always leaves one entry unoccupied. A partial refill
+    # must fail here, before a command publishes the LMAC ring to firmware.
+    head = replace(head, "rx_ring->refill_buf_ring.ring_id, rx_ring->bufs_max, done);",
+                   "rx_ring->refill_buf_ring.ring_id, rx_ring->bufs_max, done);\n"
+                   "\tif (ab->id.device == 0x110e && (done < 1 || done + 1 != rx_ring->bufs_max))\n"
+                   "\t\treturn -ENOMEM;")
+    return head + alloc
+
+
+def polled_htt(text):
+    # The Windows shim services CE and NAPI by polling. Only the six LMAC
+    # setup messages are changed; leave PCIe, MHI and CE interrupts intact.
+    marker = '\tath12k_dbg(ab, ATH12K_DBG_HAL,\n\t\t   "%s msi_addr_lo:'
+    text = replace(text, marker, r'''	if (ab->id.device == 0x110e &&
+	    (ring_type == HAL_RXDMA_BUF || ring_type == HAL_RXDMA_DST ||
+	     ring_type == HAL_RXDMA_MONITOR_STATUS)) {
+		/* No LMAC MSI target or low-watermark interrupt in this PE. */
+		cmd->ring_msi_addr_lo = 0;
+		cmd->ring_msi_addr_hi = 0;
+		cmd->msi_data = 0;
+		cmd->intr_info = 0;
+		cmd->info2 = 0;
+	}
+
+''' + marker)
+    # Keep samples comparable with quiet. Allow an outstanding CE4 packet
+    # a bounded drain interval before submitting the next setup request.
+    text = replace(text, "\tif (early != head)\n\t\tmsleep(100);",
+                   "\tfor (int retry = 0; retry < 50 && *tail != head; ++retry)\n\t\tmsleep(10);")
+    return text
+
+
+def polled_board(text):
+    text = replace(text, 'extern "C" int nw_board_option(const char *name, int fallback) {',
+                   '''static int op13_rx64;
+extern "C" int nw_board_option(const char *name, int fallback) {
+    if (name && name[0]=='r' && name[1]=='x' && name[2]=='6' && name[3]=='4' && !name[4])
+        return op13_rx64;''')
+    text = replace(text, "    int wr = nw_wifi_start_seh(&plat, &board);",
+                   "    op13_rx64 = dma_bytes >= (64u << 20) && dma_bus <= 0x100000000ULL - dma_bytes;\n"
+                   "    int wr = nw_wifi_start_seh(&plat, &board);")
+    # nw_sta_start queues a wildcard scan at stage 4. A second kick used to
+    # retry after a failed first submission and obscure the original error.
+    text = replace(text, "int scan_sent = 0, scan_logged = 0;", "int scan_observed = 0, scan_logged = 0;")
+    text = replace(text, "if (!scan_sent && nw_wifi_stats.stage >= 4) {",
+                   "if (!scan_observed && nw_wifi_stats.stage >= 4) {")
+    text = replace(text, "scan_sent = 1;\n                int sr = nw_wifi_scan(NULL, 0);",
+                   "scan_observed = 1; // nw_sta owns the initial request")
+    text = replace(text, 'pw_text_kd(&t, "rc", sr);', 'pw_text_kd(&t, "auto", 1);')
+    # No SSID or BSSID in the lab report. The count is sufficient for Q4.
+    i = text.index("                for (int i = 0; i < cnt && i < 20; ++i) {")
+    j = text.index("                if (cnt == 0) {", i)
+    text = text[:i] + text[j:]
+    return text
+
+
+def defer_station(text):
+    """Queue the phone's one STA until the complete data path is online."""
+    old = "  if (g_hooks.registered) g_hooks.registered(hw); return 0; }"
+    text = replace(text, old, '''  op13_queue_hw(hw);
+  return 0; }''')
+    text = replace(text, "static struct nw_wifi_hooks g_hooks;", r'''static struct nw_wifi_hooks g_hooks;
+
+/* OP13 ordered begin. Registration occurs inside ath12k_mac_register(),
+ * before the per-pdev HTT rings and interrupts. Do not call ->start() or
+ * ->add_interface() recursively on that stack. The PE dispatcher is serial. */
+static struct ieee80211_hw *op13_queued;
+static int op13_online;
+static void op13_queue_hw(struct ieee80211_hw *hw)
+{
+    op13_queued = hw;
+    op13_online = 0;
+}
+static void op13_cancel_hw(struct ieee80211_hw *hw)
+{
+    if (op13_queued == hw) {
+        op13_queued = 0;
+        op13_online = 0;
+    }
+}
+void op13_group_complete(void)
+{
+    if (op13_queued && op13_queued == g_hw)
+        op13_online = 1;
+}
+int op13_dispatch_station(void)
+{
+    struct ieee80211_hw *hw = op13_queued;
+    if (!op13_online || !hw || g_hw != hw)
+        return 0;
+    op13_cancel_hw(hw);
+    if (!g_hooks.registered)
+        return 0;
+    lx_log(6, "wifi: station start after HTT and IRQ enable");
+    g_hooks.registered(hw);
+    return 1;
+}
+/* OP13 ordered end. */''')
+    text = replace(text,"if (!hw) return; lx_free(hw->priv);",
+                   "if (!hw) return; op13_cancel_hw(hw); lx_free(hw->priv);")
+    return replace(text,"void ieee80211_unregister_hw(struct ieee80211_hw *hw) { (void)hw; }",
+                   "void ieee80211_unregister_hw(struct ieee80211_hw *hw) { op13_cancel_hw(hw); }")
+
+
+def ordered_core(text):
+    marker = r'ath12k_dbg(ab, ATH12K_DBG_BOOT, "group %d started\n", ag->id);'
+    assert text.index("ret = ath12k_core_hw_group_start(ag);") < text.index(marker)
+    return replace(text, marker, marker + '''
+        {
+            extern void op13_group_complete(void);
+            op13_group_complete();
+        }''')
+
+
+def ordered_worker(text):
+    text = replace(text, "int nw_wifi_step(void) {", "extern int op13_dispatch_station(void);\nint nw_wifi_step(void) {")
+    return replace(text, "irq_poll(); lx_pump(); nw_peach_step(); nw_sta_run(); wmi_stuck();",
+                   """irq_poll(); lx_pump(); nw_peach_step();
+  /* Wait for the outer worker, never a nested lx_pump(). Allow one more
+   * IRQ drain between initial station setup and its first scan. */
+  if (op13_dispatch_station()) { wmi_stuck(); return 1; }
+  nw_sta_run(); wmi_stuck();""")
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -147,13 +288,23 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+f.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    edit(root / "PianoWcn7860.cpp", lambda s: trace_board(s, profile))
-    edit(ath / "src" / "nw_wifi.c", lambda s: replace(s,
+    ordered = profile == "ordered"
+    polling = ordered or profile == "polled"
+    quiet = polling or profile == "quiet"
+    edit(root / "PianoWcn7860.cpp", lambda s: polled_board(trace_board(s, profile))
+         if polling else trace_board(s, profile))
+    if ordered:
+        edit(ath / "src" / "nw_mac80211.c", defer_station)
+        edit(src / "core.c", ordered_core)
+    edit(ath / "src" / "nw_wifi.c", lambda s: replace(ordered_worker(s) if ordered else s,
         'lx_log(3, "stuck: asking for the RAM dump: %d", mhi_force_rddm_mode(ath12k_pci_priv(ab)->mhi_ctrl));',
         'lx_log(3, "stuck: captured state; no forced RDDM");'))
-    edit(src / "dp_htt.c", lambda s: trace_htt(s, profile == "quiet"))
-    aligned = profile in ("aligned", "quiet")
-    edit(src / "dp_rx.c", lambda s: trace_rx(align_rx(s, False) if aligned else s, profile == "quiet"))
+    edit(src / "dp_htt.c", lambda s: polled_htt(trace_htt(s, quiet)) if polling else trace_htt(s, quiet))
+    aligned = quiet or profile == "aligned"
+    def rx(s):
+        traced = trace_rx(align_rx(s, False) if aligned else s, quiet)
+        return polled_rx(traced) if polling else traced
+    edit(src / "dp_rx.c", rx)
     if aligned:
         edit(src / "dp_mon.c", lambda s: align_rx(s, True))
     (out / "changes.diff").write_bytes("".join(diff).encode("utf-8"))
