@@ -77,6 +77,10 @@ PROFILES = {
         "43472c32360367e28f75e6fea189015cff393713da027332b561a245009bddbc",
         "41abc4a37df69e173bb231adb1fe9754b8dd3befed83f91071e9868b78bcee0d",
         "共享队列就绪后先补充接收缓冲区", stock=True),
+    "Q21": Profile("reverse",
+        "7f3d1846a14cc3ad9a599ec3f187dd19b4b15a893cffd8a93e945dfac017968b",
+        "639af85d731018dcda08e98bf42b57a6a6180c81575b811225ebc8269a72cd07",
+        "先配置第二个 MAC", stock=True),
 }
 BY_DRIVER = {row.driver:tag for tag,row in PROFILES.items()}
 if len(BY_DRIVER)!=len(PROFILES):

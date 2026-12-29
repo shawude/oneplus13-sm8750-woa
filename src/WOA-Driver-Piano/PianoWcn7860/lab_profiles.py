@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse")
 
 
 def replace(text, old, new, count=1):
@@ -1166,6 +1166,25 @@ def check_all_replies(text):
     return replace(text,old,new)
 
 
+def second_mac_first(text):
+    """Keep each MAC with its allocated rings. Only swap the two submissions."""
+    a = text.index('static int op13_configure_rings(')
+    b = text.index('\n}',a)
+    part = text[a:b]
+    begin = part.index('\t\t\tring_id = dp->rx_mac_buf_ring[i].ring_id;')
+    end = part.index('\n\t\t}',begin)
+    loop = part[begin:end]
+    pair = r'''			/* OP13 MAC submission begin */
+			int mac = ab->id.device == 0x110e &&
+				  ab->hw_params->num_rxdma_per_pdev == 2 ? 1 - i : i;
+'''
+    loop = replace(loop, "dp->rx_mac_buf_ring[i]", "dp->rx_mac_buf_ring[mac]")
+    loop = replace(loop, "i, HAL_RXDMA_BUF);", "mac, HAL_RXDMA_BUF);")
+    loop = replace(loop, "i, ret);", "mac, ret);")
+    part = part[:begin]+pair+loop+'\n\t\t\t/* OP13 MAC submission end. */'+part[end:]
+    return text[:a]+part+text[b:]
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -1189,7 +1208,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+f.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    supply = profile == "supply"
+    reverse = profile == "reverse"
+    supply = reverse or profile == "supply"
     eachring = supply or profile == "eachring"
     ringack = eachring or profile == "ringack"
     ce2room = ringack or profile == "ce2room"
@@ -1259,7 +1279,8 @@ def stage(root, out, profile):
         if postlast: traced = publish_after_config(traced)
         if ringack: traced = ring_echo(traced)
         if eachring: traced = summarize_setup(traced)
-        return prime_after_common(traced) if supply else traced
+        if supply: traced = prime_after_common(traced)
+        return second_mac_first(traced) if reverse else traced
     edit(src / "dp_rx.c", rx)
     if aligned:
         edit(src / "dp_mon.c", lambda s: align_rx(s, True))
