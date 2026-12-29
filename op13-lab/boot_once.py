@@ -76,11 +76,11 @@ def start(arm=False, android=False, seconds=180, call=run, verify=ensure_image, 
             if not re.search(r"Booting[ \t]+OKAY",reply,re.I):
                 raise RuntimeError("未确认引导成功，停止，不自动重试。"+reply[-220:])
             if tested:
-                return "v50 RAM Booting OKAY。拔线，选 02 WinPE 测试。先开 OP13-WiFi，再开 USB-C8。"
+                return "v50 RAM Booting OKAY。选 02 WinPE 测试。仅传报告用 USB-C8，无需扩展坞。"
             if uefi:
                 return "v51 Booting OKAY。拔线，选 03 高级工具，再选 03 USB-C 调试。"
             if ram:
-                return "v51 Booting OKAY。先拔线。04 高级工具可测 UEFI 直连，02 WinPE 测试内有 Q5 和 C8。"
+                return "v51 Booting OKAY。RAM 版选 02 WinPE 测试可用 Q5 和 C8。测试固件直连时选 04 高级工具，等 U1 提示再接线。"
             return "v43 Booting OKAY。可换接扩展坞，在 PE 打开指定的 U 盘测试包。"
         if not requested and has_device(call(ADB,"devices",strict=False),"device"):
             def prop(name):

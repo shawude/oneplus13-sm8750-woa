@@ -86,7 +86,7 @@ def main():
     if not 1<=opt.seconds<=7200: p.error("seconds: 1..7200")
     print("\n一加 13   /   USB-C 与 Wi-Fi 调试台\n")
     command="t" if opt.tested_usb else "u" if opt.uefi_link else "r" if opt.ram_usb else "quick" if opt.quick_usb else "5" if opt.usb else "1" if opt.listen else input(
-        "1 只接收网线或 U 盘报告（默认）\n2 临时进入 v43 PE，随后接收报告\n3 读最新一次有线报告\n4 从 U 盘导入已有报告\n5 USB-C 直连双向校验（手机端运行 C8）\n6 查看最近一次 USB-C 报告\n7 校验并复制 C8 到原 U 盘，然后等待 USB-C 报告\n8 临时引导 v43 后等待 USB-C 报告\n9 USB-C 连续采样 10 帧（C8）\nT 临时启动已实测的 v50 RAM，接收 C8 报告\nR 临时启动 v51 RAM，测试 Q5 和 USB\nU 仅等待高级工具中的 UEFI 直连\nW 复制 Q5 到原测试盘，保留旧文件\n其他键退出\n\n请选择：").strip() or "1"
+        "1 只接收网线或 U 盘报告（默认）\n2 临时进入 v43 PE，随后接收报告\n3 读最新一次有线报告\n4 从 U 盘导入已有报告\n5 WinPE 直连收报告（C8 或 C9，无需扩展坞）\n6 查看最近一次 USB-C 报告\n7 校验并复制 C8 到原 U 盘，然后等待 USB-C 报告\n8 临时引导 v43 后等待 USB-C 报告\n9 USB-C 连续采样 10 帧（C8 或 C9）\nT 临时启动已实测的 v50 RAM，接收 C8 报告\nR 临时启动 v51 RAM，测试 Q5 和 USB\nU 仅等待高级工具中的 UEFI 直连\nW 复制 Q5 到原测试盘，保留旧文件\n其他键退出\n\n请选择：").strip() or "1"
     command=command.lower()
     if command=="u":
         sys.path.insert(0,str(Path(__file__).resolve().parent/"usb-c"))
@@ -108,7 +108,8 @@ def main():
             result=boot_once.start(True,True,ram=command=="r",tested=command=="t")
             print(result)
             if "Booting OKAY" not in result: return
-            print("WinPE 中先测 Wi-Fi，再点 USB-C8。等提示后直连电脑，点「已连电脑」。")
+            print("可先测 Wi-Fi。确认触屏可用，若接了 U 盘和扩展坞，先弹盘拔坞。")
+            print("手机打开 USB-C8，点「切换到直连模式」。等提示后确认已直连电脑，点「已连电脑」。")
             if not host_link.listen(opt.seconds,opt.samples,include_uefi=True): raise SystemExit(1)
             return
         if command=="quick":
@@ -116,7 +117,7 @@ def main():
             try:
                 transfer.find_stick()
             except ValueError:
-                print("未检测到原测试盘，直接等待手机。若尚未复制 C8，请插上原盘再打开本程序。")
+                print("未检测到原测试盘，已转为只接收。手机桌面已有 USB-C8 或 USB-C9 时无需 U 盘。")
                 command="5"
             else:
                 command="7"
@@ -131,9 +132,10 @@ def main():
             print(result)
             if "Booting OKAY" not in result: return
         if command in ("5","7","8","9"):
-            print("新版 PE 用桌面 USB-C8。原 PE 用 U 盘 OP13\\USB直连-C8.exe，复制到内存盘后弹盘拔坞。")
+            print("桌面已有 USB-C8 或 USB-C9 可直接打开。若从 U 盘启动，等复制到内存盘后再弹盘拔坞。")
             print("确认触屏正常后点切换（可能蓝屏）。出现直连提示后接电脑，点「已连电脑」。")
-            print("如报错，请保留错误码和 ETW 行。拔线后可按手机提示重试或恢复扩展坞。")
+            print("电脑报端口复位失败时，在手机「等待复位」页面重插手机端数据线。")
+            print("收到确认即可结束。要接回外设或手机提示 P4R、U1P 时，拔线后再点「恢复扩展坞」。")
             if not host_link.listen(opt.seconds,10 if command=="9" else opt.samples): raise SystemExit(1)
             return
         path=max((p for p in host_link.OUT.glob("20*.txt") if p.is_file() and not p.is_symlink()),
