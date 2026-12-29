@@ -23,6 +23,11 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 extern FRONT_PAGE_CALLBACK_DATA  gFrontPagePrivate;
 
+#if defined (OP13_RAM_PE) && OP13_RAM_PE == 1
+#define FRONT_PAGE_KEY_PE_RAM  0x1016
+STATIC EFI_GUID mPeRamAppGuid = { 0x62eb041a, 0x691e, 0x4fa8, { 0xaa, 0xd4, 0x17, 0x5f, 0xc1, 0xe6, 0xfa, 0x5b } };
+#endif
+
 #define FRONT_PAGE_KEY_SHELL         0x1010
 #define FRONT_PAGE_KEY_MASS_STORAGE  0x1011
 #define FRONT_PAGE_KEY_FFU           0x1012
@@ -35,7 +40,7 @@ STATIC EFI_GUID  mMassStorageAppGuid = { 0xFB14ECD8, 0x9432, 0x48B8, { 0xA6, 0x9
 STATIC EFI_GUID  mUfpLoaderAppGuid   = { 0xCC680C97, 0x94CE, 0x4C09, { 0xA3, 0x77, 0x4B, 0xED, 0x5E, 0x6E, 0x9C, 0xB9 } };
 
 STATIC
-VOID
+EFI_STATUS
 LaunchFvAppByGuid (
   IN EFI_GUID  *AppGuid,
   IN CHAR16    *Description
@@ -49,13 +54,13 @@ LaunchFvAppByGuid (
 
   Status = gBS->HandleProtocol (gImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&LoadedImage);
   if (EFI_ERROR (Status)) {
-    return;
+    return Status;
   }
 
   EfiInitializeFwVolDevicepathNode (&FileNode, AppGuid);
   DevicePath = AppendDevicePathNode (DevicePathFromHandle (LoadedImage->DeviceHandle), (EFI_DEVICE_PATH_PROTOCOL *)&FileNode);
   if (DevicePath == NULL) {
-    return;
+    return EFI_OUT_OF_RESOURCES;
   }
 
   Status = EfiBootManagerInitializeLoadOption (
@@ -71,8 +76,10 @@ LaunchFvAppByGuid (
   FreePool (DevicePath);
   if (!EFI_ERROR (Status)) {
     EfiBootManagerBoot (&LoadOption);
+    Status = LoadOption.Status;
     EfiBootManagerFreeLoadOption (&LoadOption);
   }
+  return Status;
 }
 
 /**
@@ -90,9 +97,24 @@ UiCustomizeFrontPage (
   )
 {
   //
+  // Phone users can leave the settings screen without an external keyboard.
+#ifdef OP13_DODGE_UI
+  HiiCreateActionOpCode (StartOpCodeHandle, 0x1000, STRING_TOKEN (STR_OP13_BACK),
+                         STRING_TOKEN (STR_OP13_BACK_HELP), EFI_IFR_FLAG_CALLBACK, 0);
+  UiCreateEmptyLine (HiiHandle, StartOpCodeHandle);
+  UiListThirdPartyDrivers (HiiHandle, &gEfiIfrFrontPageGuid, NULL, StartOpCodeHandle);
+#else
   // 1. Direct Boot Windows (Continue)
   //
   UiCreateContinueMenu (HiiHandle, StartOpCodeHandle);
+
+#if defined (OP13_RAM_PE) && OP13_RAM_PE == 1
+  HiiCreateActionOpCode (
+    StartOpCodeHandle, FRONT_PAGE_KEY_PE_RAM,
+    STRING_TOKEN (STR_OP13_RAM_PROMPT), STRING_TOKEN (STR_OP13_RAM_HELP),
+    EFI_IFR_FLAG_CALLBACK, 0
+    );
+#endif
 
   //
   // 2. Direct Launch: UEFI Shell, MassStorage, FFU Mode
@@ -164,6 +186,7 @@ UiCustomizeFrontPage (
     EFI_IFR_FLAG_CALLBACK,
     0
     );
+#endif
 }
 
 /**
@@ -197,6 +220,18 @@ UiFrontPageCallbackHandler (
   EFI_STATUS  Status;
 
   if (Action == EFI_BROWSER_ACTION_CHANGED) {
+#ifdef OP13_DODGE_UI
+    if (QuestionId == 0x1000 && ActionRequest != NULL) {
+      *ActionRequest = EFI_BROWSER_ACTION_REQUEST_EXIT;
+      return EFI_SUCCESS;
+    }
+#endif
+#if defined (OP13_RAM_PE) && OP13_RAM_PE == 1
+    if (QuestionId == FRONT_PAGE_KEY_PE_RAM) {
+      LaunchFvAppByGuid (&mPeRamAppGuid, L"WinPE on RAM Q5+C8");
+      return EFI_SUCCESS;
+    }
+#endif
     if (QuestionId == FRONT_PAGE_KEY_SHELL) {
       LaunchFvAppByGuid (&mShellAppGuid, L"UEFI Shell");
       return EFI_SUCCESS;
@@ -217,13 +252,14 @@ UiFrontPageCallbackHandler (
     }
 
     if (QuestionId == FRONT_PAGE_KEY_EDL) {
-      ARM_MONITOR_ARGS  Args;
+      ARM_MONITOR_ARGS  Args = {0};
       Args.Arg0 = ARM_SMC_ID_PSCI_SYSTEM_RESET2_AARCH64;
       Args.Arg1 = 0x80000001;
       Args.Arg2 = 0x1;
       ArmMonitorCall (&Args);
-      gRT->ResetSystem (EfiResetPlatformSpecific, EFI_SUCCESS, sizeof (L"EDL"), L"EDL");
-      return EFI_SUCCESS;
+      // The generic platform-specific fallback maps to an ordinary cold
+      // reset and does not establish that download mode was entered.
+      return EFI_UNSUPPORTED;
     }
 
     if (QuestionId == FRONT_PAGE_KEY_SHUTDOWN) {
@@ -281,3 +317,7 @@ UiCustomizeFrontPageBanner (
 
   return;
 }
+
+#ifdef OP13_DODGE_UI
+#include "DodgeHome.h"
+#endif

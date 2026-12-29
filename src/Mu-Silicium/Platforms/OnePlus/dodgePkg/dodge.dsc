@@ -24,6 +24,9 @@
   SKUID_IDENTIFIER               = DEFAULT
   FLASH_DEFINITION               = dodgePkg/dodge.fdf
   USE_CUSTOM_DISPLAY_DRIVER      = 0
+  DEFINE OP13_RAM_PE             = 0
+  DEFINE OP13_DRP_TEST           = 0
+  DEFINE OP13_WIFI_BENCH         = 0
 
   #
   # 0 = SM8750-AB
@@ -113,8 +116,32 @@
   #
   # UEFI HII Display Engine & Setup UI App
   #
-  MdeModulePkg/Universal/DisplayEngineDxe/DisplayEngineDxe.inf
+  MdeModulePkg/Universal/DisplayEngineDxe/DisplayEngineDxe.inf {
+    <BuildOptions>
+      *_*_*_CC_FLAGS = -DOP13_DODGE_UI
+  }
+  dodgePkg/Application/UsbDiag/UsbDiag.inf {
+    <BuildOptions>
+      *_*_*_CC_FLAGS = -DOP13_DRP_TEST=$(OP13_DRP_TEST)
+  }
+  dodgePkg/Application/PhoneLink/PhoneLink.inf
+  dodgePkg/Application/StorageInfo/StorageInfo.inf
+!if $(OP13_RAM_PE) == 1
+  MdeModulePkg/Universal/Disk/RamDiskDxe/RamDiskDxe.inf {
+    <BuildOptions>
+      *_*_*_CC_FLAGS = -DOP13_RAMDISK_4K
+  }
+  dodgePkg/Application/PeRam/PeRam.inf {
+    <LibraryClasses>
+      BaseCryptLib|OpensslPkg/Library/BaseCryptLib/BaseCryptLib.inf
+      OpensslLib|OpensslPkg/Library/OpensslLib/OpensslLib.inf
+      IntrinsicLib|CryptoPkg/Library/IntrinsicLib/IntrinsicLib.inf
+      RngLib|MdePkg/Library/DxeRngLib/DxeRngLib.inf
+  }
+!endif
   MdeModulePkg/Application/UiApp/UiApp.inf {
+    <BuildOptions>
+      *_*_*_CC_FLAGS = -DOP13_DODGE_UI -DOP13_RAM_PE=$(OP13_RAM_PE) -DOP13_WIFI_BENCH=$(OP13_WIFI_BENCH)
     <LibraryClasses>
       NULL|MdeModulePkg/Library/DeviceManagerUiLib/DeviceManagerUiLib.inf
       NULL|MdeModulePkg/Library/BootManagerUiLib/BootManagerUiLib.inf
@@ -125,6 +152,8 @@
   # UEFI Shell
   #
   ShellPkg/Application/Shell/Shell.inf {
+    <BuildOptions>
+      *_*_*_CC_FLAGS = -DOP13_DODGE_SHELL
     <PcdsFixedAtBuild>
       gEfiShellPkgTokenSpaceGuid.PcdShellLibAutoInitialize|FALSE
       gEfiMdePkgTokenSpaceGuid.PcdUefiLibMaxPrintBufferSize|8000

@@ -1,0 +1,45 @@
+## @file
+#  OnePlus 13 private WinPE RAM test option
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+[Defines]
+  INF_VERSION    = 0x0001001B
+  BASE_NAME      = Op13PeRam
+  FILE_GUID      = 62EB041A-691E-4FA8-AAD4-175FC1E6FA5B
+  MODULE_TYPE    = UEFI_APPLICATION
+  VERSION_STRING = 1.0
+  ENTRY_POINT    = UefiMain
+
+[Sources]
+  PeRam.c
+  Delta.h
+  RamGpt.h
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  CryptoPkg/CryptoPkg.dec
+
+[LibraryClasses]
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+  BaseLib
+  BaseMemoryLib
+  BaseCryptLib
+  MemoryAllocationLib
+  DxeServicesLib
+  DevicePathLib
+  UefiBootManagerLib
+  UefiLib
+
+[Guids]
+  gEfiVirtualDiskGuid
+  gEfiPartTypeSystemPartGuid
+
+[Protocols]
+  gEfiBlockIoProtocolGuid
+  gEfiLoadedImageProtocolGuid
+  gEfiDevicePathProtocolGuid
+  gEfiPartitionInfoProtocolGuid
+  gEfiSimpleFileSystemProtocolGuid
+  gEfiRamDiskProtocolGuid

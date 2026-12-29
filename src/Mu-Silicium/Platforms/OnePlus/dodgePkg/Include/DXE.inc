@@ -80,7 +80,9 @@
   INF Binaries/dodge/QcomPkg/Drivers/ButtonsDxe/ButtonsDxe.inf
   INF Binaries/dodge/QcomPkg/Drivers/ChargerExDxe/ChargerExDxe.inf
   INF Binaries/dodge/QcomPkg/Drivers/IPCCDxe/IPCCDxe.inf
-  #INF Binaries/dodge/QcomPkg/Drivers/GLinkDxe/GLinkDxe.inf
+!if $(OP13_DRP_TEST) == 1
+  INF Binaries/dodge/QcomPkg/Drivers/GLinkDxe/GLinkDxe.inf
+!endif
   INF Binaries/dodge/QcomPkg/Drivers/OcdtDxe/OplusProject.inf
   INF Binaries/dodge/QcomPkg/Drivers/PmicGlinkDxe/PmicGlinkDxe.inf
   INF Binaries/dodge/QcomPkg/Drivers/QcomChargerDxe/QcomChargerDxeLA.inf

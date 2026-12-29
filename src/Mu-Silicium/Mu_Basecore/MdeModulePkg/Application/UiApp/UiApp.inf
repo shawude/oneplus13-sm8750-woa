@@ -23,6 +23,10 @@
 
 [Sources]
   FrontPage.h
+  DodgeMenu.h
+  DodgeDraw.h
+  DodgeMotion.h
+  DodgeHome.h
   String.h
   Ui.h
   FrontPageVfr.Vfr
@@ -40,6 +44,8 @@
   ArmPkg/ArmPkg.dec
 
 [LibraryClasses]
+  TimerLib
+  ResetSystemLib
   DevicePathLib
   BaseLib
   UefiRuntimeServicesTableLib
@@ -62,6 +68,7 @@
   gEfiIfrFrontPageGuid                          ## CONSUMES ## GUID
 
 [Protocols]
+  gEfiGraphicsOutputProtocolGuid                 ## CONSUMES
   gEfiSmbiosProtocolGuid                        ## CONSUMES
   gEfiHiiConfigAccessProtocolGuid               ## CONSUMES
   gEfiLoadedImageProtocolGuid                   ## CONSUMES

@@ -107,6 +107,16 @@ READ_LOCK_STATUS   = TRUE
 
   # UEFI UI App & Shell
   INF MdeModulePkg/Universal/DisplayEngineDxe/DisplayEngineDxe.inf
+!if $(OP13_RAM_PE) == 1
+  INF MdeModulePkg/Universal/Disk/RamDiskDxe/RamDiskDxe.inf
+  INF dodgePkg/Application/PeRam/PeRam.inf
+  FILE FREEFORM = C63A81E6-FF96-457C-A741-4FB3E95F8DB4 {
+    SECTION RAW = dodgePkg/Application/PeRam/Pe02.delta
+  }
+!endif
+  INF dodgePkg/Application/UsbDiag/UsbDiag.inf
+  INF dodgePkg/Application/PhoneLink/PhoneLink.inf
+  INF dodgePkg/Application/StorageInfo/StorageInfo.inf
   INF MdeModulePkg/Application/UiApp/UiApp.inf
   INF ShellPkg/Application/Shell/Shell.inf
 

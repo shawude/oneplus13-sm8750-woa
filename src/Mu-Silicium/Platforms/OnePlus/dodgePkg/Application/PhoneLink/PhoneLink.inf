@@ -1,0 +1,29 @@
+[Defines]
+  INF_VERSION = 0x0001001B
+  BASE_NAME = Op13PhoneLink
+  FILE_GUID = 43D4E352-1508-4ED9-B59D-B69C5426C0B3
+  MODULE_TYPE = UEFI_APPLICATION
+  VERSION_STRING = 1.0
+  ENTRY_POINT = UefiMain
+
+[Sources]
+  PhoneLink.c
+  PhoneWire.h
+  PhoneDescriptors.h
+  PhoneIo.h
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+  UefiLib
+  BaseMemoryLib
+  BaseLib
+  TimerLib
+  PrintLib
+
+[Protocols]
+  gEfiUsbFunctionIoProtocolGuid
+  gEfiGraphicsOutputProtocolGuid

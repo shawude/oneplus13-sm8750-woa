@@ -14,6 +14,15 @@
 #langdef   en    "Standard English"
 #langdef   fr    "Standard Français"
 
+#string STR_OP13_BACK                  #language en-US  "< 返回主菜单"
+                                       #language fr-FR  "< 返回主菜单"
+#string STR_OP13_BACK_HELP             #language en-US  "电源键返回，按音量上到主项可返回"
+                                       #language fr-FR  "电源键返回，按音量上到主项可返回"
+#string STR_OP13_RAM_PROMPT            #language en-US  "WinPE (RAM GPT) - Wi-Fi Q5 + USB C8"
+                                       #language fr-FR  "WinPE (RAM GPT) - Wi-Fi Q5 + USB C8"
+#string STR_OP13_RAM_HELP              #language en-US  "Use the original PE 01 in memory. No partition update."
+                                       #language fr-FR  "Use the original PE 01 in memory. No partition update."
+
 #string STR_FRONT_PAGE_TITLE           #language en-US  "一加 13 高通 UEFI 菜单 (SM8750)"
                                        #language fr-FR  "一加 13 高通 UEFI 菜单 (SM8750)"
 #string STR_FRONT_PAGE_COMPUTER_MODEL  #language en-US  ""

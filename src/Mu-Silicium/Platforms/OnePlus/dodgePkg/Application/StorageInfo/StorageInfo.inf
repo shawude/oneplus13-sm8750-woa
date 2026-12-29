@@ -1,0 +1,31 @@
+[Defines]
+  INF_VERSION = 0x0001001B
+  BASE_NAME = Op13StorageInfo
+  FILE_GUID = 7D460449-6807-41CE-A74B-7DAC47A35281
+  MODULE_TYPE = UEFI_APPLICATION
+  ENTRY_POINT = UefiMain
+  VERSION_STRING = 1.0
+
+[Sources]
+  StorageInfo.c
+  CardSummary.h
+
+[Packages]
+  MdePkg/MdePkg.dec
+  QcomPkg/QcomPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DevicePathLib
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+  UefiLib
+  MemoryAllocationLib
+
+[Guids]
+  gEfiUfsRPMBGuid
+
+[Protocols]
+  gEfiMemCardInfoProtocolGuid
+  gEfiDevicePathProtocolGuid
