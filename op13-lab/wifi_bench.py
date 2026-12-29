@@ -12,7 +12,7 @@ def smoke_files(out, original, wimlib, release, transfer):
     app=out/"WifiRun.exe"
     (out/"run_pins.h").write_text(f'#define WIFI_PIN "{release.APP_HASH}"\n#define USB_PIN "{transfer.SHA}"\n',encoding="ascii")
     opts=[v for d in (out,b.VC,inc/"ucrt",inc/"shared",inc/"um") for v in ('-isystem',d)]
-    if release.TAG in ("Q6","Q7","Q8","Q9"):
+    if release.TAG in ("Q6","Q7","Q8","Q9","Q10"):
         opts+=["-DOP13_RETURN_ON_FAILURE"]
     sp.run([b.LLVM/"clang++.exe","--target=aarch64-pc-windows-msvc","-std=c++17","-O2",
             "-ffreestanding","-fno-builtin","-fno-stack-protector","-fno-rtti","-fno-exceptions",

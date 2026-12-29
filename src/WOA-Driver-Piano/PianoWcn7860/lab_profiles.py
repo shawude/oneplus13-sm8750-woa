@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack")
 
 
 def replace(text, old, new, count=1):
@@ -438,6 +438,97 @@ def scan_refill(text):
 	ret = ath12k_wmi_send_scan_start_cmd(ar, arg);""")
 
 
+def mode_response(text):
+    """Serialize the Peach DBS switch and HTT negotiation on the PE worker."""
+    marker = "int ath12k_wmi_set_hw_mode(struct ath12k_base *ab,"
+    helper = r'''/* One serialized PE dispatcher. Only a matching PDEV response can
+ * finish this command. No pointer into the received skb is retained. */
+struct op13_mode_ack {
+	struct ath12k_base *owner;
+	struct completion done;
+	u32 status, mode;
+};
+static struct op13_mode_ack op13_mode;
+
+static void op13_mode_event(struct ath12k_base *ab, const u8 *buf, u32 n)
+{
+	if (!ab || ab != op13_mode.owner || completion_done(&op13_mode.done))
+		return;
+	while (n >= sizeof(__le32)) {
+		__le32 hdr;
+		memcpy(&hdr, buf, sizeof(hdr));
+		u32 length = le32_get_bits(hdr, WMI_TLV_LEN);
+		u32 tag = le32_get_bits(hdr, WMI_TLV_TAG);
+		buf += sizeof(hdr);
+		n -= sizeof(hdr);
+		if (length > n)
+			return;
+		if (tag == WMI_TAG_PDEV_SET_HW_MODE_RESPONSE_EVENT) {
+			__le32 fields[3];
+			if (length < sizeof(fields))
+				return;
+			memcpy(fields, buf, sizeof(fields));
+			if (le32_to_cpu(fields[0]) == WMI_PDEV_ID_SOC) {
+				op13_mode.status = le32_to_cpu(fields[1]);
+				op13_mode.mode = le32_to_cpu(fields[2]);
+				complete(&op13_mode.done);
+				return;
+			}
+		}
+		buf += length;
+		n -= length;
+	}
+}
+
+static int op13_wait_mode(struct ath12k_base *ab, u32 mode)
+{
+	long got = wait_for_completion_timeout(&op13_mode.done, msecs_to_jiffies(500));
+	op13_mode.owner = NULL;
+	int result = !got ? -ETIMEDOUT :
+		(op13_mode.status || op13_mode.mode != mode) ? -EPROTO : 0;
+	ath12k_info(ab, "rx_fill dbs ack=%u status=%u mode=%u rc=%d\n",
+		    !!got, op13_mode.status, op13_mode.mode, result);
+	return result;
+}
+
+'''
+    text = replace(text, marker, helper + marker)
+    issue = "\tret = ath12k_wmi_cmd_send(&wmi_ab->wmi[0], skb, WMI_PDEV_SET_HW_MODE_CMDID);"
+    text = replace(text, issue, r'''	bool sync = ab->id.device == 0x110e && mode == WMI_HOST_HW_MODE_DBS;
+	if (sync) {
+		if (op13_mode.owner) {
+			dev_kfree_skb(skb);
+			return -EBUSY;
+		}
+		init_completion(&op13_mode.done);
+		op13_mode.mode = op13_mode.status = ~0U;
+		op13_mode.owner = ab;
+	}
+''' + issue + r'''
+	if (sync) {
+		/* A successful submission transfers skb ownership to HTC,
+		 * even when the following response times out. */
+		if (!ret)
+			return op13_wait_mode(ab, mode);
+		op13_mode.owner = NULL;
+	}''')
+    return replace(text, "\t\t/* Process all the WMI events here */", r'''		/* Process all the WMI events here */
+	case WMI_PDEV_SET_HW_MODE_RESP_EVENTID:
+		op13_mode_event(ab, skb->data, skb->len);
+		break;''')
+
+
+def transport_status(text):
+    """Retain counters in the C8 report. Never send register addresses."""
+    text = replace(text, 'lx_log(3, "stuck: ce%d status sw ', 'lx_log(3, "rx_fill ce%d status sw ')
+    text = replace(text, 'lx_log(3, "stuck: ce%d buf sw ', 'lx_log(3, "rx_fill ce%d buf sw ')
+    text = replace(text, 'lx_log(3, "stuck: aer at %x ue %08x mask %08x ce %08x cap %08x", at, ue, uem, ces, cap);',
+                   'lx_log(3, "rx_fill aer ue=%08x ce=%08x", ue, ces);')
+    return replace(text, 'lx_log(3, "stuck: sh984=', r'''lx_log(3, "rx_fill mhi status=%x ctrl=%x rdp4k=%u wrp4k=%u",
+             readl(m + 0x48), readl(m + 0x38), !(ab->hal.rdp.paddr & 4095), !(ab->hal.wrp.paddr & 4095));
+      lx_log(3, "stuck: sh984=''')
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -461,7 +552,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+f.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    delayed = profile == "scanfill"
+    modeack = profile == "modeack"
+    delayed = modeack or profile == "scanfill"
     credit = delayed or profile == "credit"
     windowed = credit or profile == "windowed"
     paired = windowed or profile == "paired"
@@ -476,11 +568,14 @@ def stage(root, out, profile):
     if delayed:
         edit(src / "mac.c", scan_refill)
     if credit:
-        edit(src / "wmi.c", drain_wmi)
+        edit(src / "wmi.c", lambda s: mode_response(drain_wmi(s)) if modeack else drain_wmi(s))
     if ordered:
         edit(ath / "src" / "nw_mac80211.c", defer_station)
         edit(src / "core.c", ordered_core)
-    edit(ath / "src" / "nw_wifi.c", lambda s: replace(ordered_worker(s) if ordered else s,
+    def worker(s):
+        if ordered: s = ordered_worker(s)
+        return transport_status(s) if modeack else s
+    edit(ath / "src" / "nw_wifi.c", lambda s: replace(worker(s),
         'lx_log(3, "stuck: asking for the RAM dump: %d", mhi_force_rddm_mode(ath12k_pci_priv(ab)->mhi_ctrl));',
         'lx_log(3, "stuck: captured state; no forced RDDM");'))
     def htt(s):
