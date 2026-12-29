@@ -18,6 +18,12 @@ ForceDwc3HostMode (
   IN CONST CHAR8 *Stage
   )
 {
+#if defined (OP13_DIRECT_HANDOFF) && OP13_DIRECT_HANDOFF == 1
+  // A dedicated RAM test starts with the PC attached. Leave role selection
+  // to the PE drivers and avoid changing the USB controller at BDS or EBS.
+  (VOID)Stage;
+  return;
+#else
   UINT32 SnpsId = MmioRead32 (SM8750_DWC3_BASE + DWC3_GSNPSID);
   UINT32 Cap    = MmioRead32 (SM8750_DWC3_BASE);
   UINT32 Gctl   = MmioRead32 (SM8750_DWC3_BASE + DWC3_GCTL);
@@ -52,6 +58,7 @@ ForceDwc3HostMode (
           MmioRead32 (SM8750_DWC3_BASE + DWC3_GCTL),
           MmioRead32 (SM8750_DWC3_BASE + DWC3_GUSB2PHYCFG),
           MmioRead32 (QSCRATCH_HS_PHY_CTRL)));
+#endif
 }
 
 // ============================================================================

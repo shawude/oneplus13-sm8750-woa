@@ -27,6 +27,7 @@
   DEFINE OP13_RAM_PE             = 0
   DEFINE OP13_DRP_TEST           = 0
   DEFINE OP13_WIFI_BENCH         = 0
+  DEFINE OP13_DIRECT_CABLE       = 0
 
   #
   # 0 = SM8750-AB
@@ -36,6 +37,12 @@
   SOC_TYPE                       = 0
 
 !include PakalaPkg/PakalaPkg.dsc.inc
+
+# The cable-only RAM experiment must never override a normal or DRP build.
+!if $(OP13_DIRECT_CABLE) == 1 && $(OP13_RAM_PE) == 1 && $(OP13_WIFI_BENCH) == 1 && $(OP13_DRP_TEST) == 0
+[BuildOptions]
+  *_*_*_CC_FLAGS = -DOP13_DIRECT_HANDOFF=1
+!endif
 
 [PcdsFixedAtBuild]
   #
