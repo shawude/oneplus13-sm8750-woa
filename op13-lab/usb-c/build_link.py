@@ -137,10 +137,11 @@ def prepare(folder,cert):
     (folder/'link_payload.rc').write_text('\n'.join(spec)+'\n',encoding='ascii')
     sp.run([CLANG/'llvm-rc.exe','/FO','link_payload.res','link_payload.rc'],cwd=folder,check=True)
     return paths
-def build(folder,arch,paths):
+def build(folder,arch,paths,*,scaled=False):
     inc=WIN/'Include'/VER
     target='x86_64' if arch=='x64' else 'aarch64'
     opts=['-DHOST_TEST','-Wno-unused-variable','-Wno-unused-const-variable','-Wno-unused-function','-Wno-unused-but-set-global'] if arch=='x64' else []
+    if scaled: opts+=['-DOP13_DISPLAY250=1']
     for h in (folder,VC,inc/'ucrt',inc/'um',inc/'shared'): opts+=['-isystem',h]
     obj=folder/(arch+'.obj')
     sp.run([CLANG/'clang++.exe','--target='+target+'-pc-windows-msvc','-std=c++17',
@@ -186,10 +187,20 @@ if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--test-cert',help="Test-sign only the OP13 device filter and catalog")
     p.add_argument('--tag',required=True,help="New build tag, e.g. C8. Archived builds are read-only.")
+    p.add_argument('--scaled',action='store_true',help='Build a separate C11 client for 250% PE with live DPI reporting')
     a=p.parse_args()
     require(re.fullmatch('C(?:[8-9]|[1-9][0-9])[A-Z]?',a.tag),"Use C8 or a new tag")
     out=OUT/a.tag
+    if a.scaled:
+        require(a.tag=='C11' and not a.test_cert,'Use the already signed C11 package with --scaled')
+        source=out
+        out=OUT/'display250'/'C11'
+        out.mkdir(parents=True,exist_ok=False)
+        (out/'package').mkdir()
+        for n in ('Op13Link.inf','Op13Link.cat','Op13Session.sys'):
+            shutil.copyfile(source/'package'/n,out/'package'/n)
+        shutil.copyfile(source/'session_inputs.txt',out/'session_inputs.txt')
     require(not (out/'source').exists(),"Published release is frozen; use a new --tag")
     out.mkdir(exist_ok=True)
     selected=prepare(out,a.test_cert)
-    for arch in ('x64','arm64'): build(out,arch,selected)
+    for arch in ('x64','arm64'): build(out,arch,selected,scaled=a.scaled)

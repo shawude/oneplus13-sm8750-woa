@@ -47,6 +47,17 @@ ALLOWED = (b"htt_probe ",b"htt_sample ",b"htt_cfg ",b"htt_sel ",b"rx_fill ",
            b"wmi command ",b"failed to submit WMI_VDEV_CREATE_CMDID",b"[wifi] nw_wifi_start rc=",
            b"wifi: add interface failed:",b"failed to create WMI vdev ")
 
+def display_text(line):
+    m=re.fullmatch(rb"display dpi=(\d{1,3}) window=(\d{1,3}) ui=(\d{1,3})",line)
+    if not m:
+        return ""
+    dpi,window,ui=map(int,m.groups())
+    if not (48<=dpi<=768 and 48<=window<=768 and 25<=ui<=500):
+        return ""
+    percent=(dpi*100+48)//96
+    return f"PE 系统缩放 {percent}%（{dpi} DPI），窗口 {window} DPI，USB 界面 {ui}%。"
+
+
 def _decode_frame(data):
     if len(data) != REPORT_LEN:
         raise ValueError("Wrong USB report length")
@@ -84,6 +95,9 @@ def _decode_frame(data):
             if (code>0xffffffff or stage>32 or scans>100000 or bss>65535 or not -2**31<=err<2**31 or
                     state==1 and (stage<6 or not scans or bss<0 or err or code)):
                 raise ValueError("Inconsistent Wi-Fi snapshot")
+    if sample is not None and version is C11 and lines and lines[0].startswith(b"display "):
+        if not display_text(lines.pop(0)):
+            raise ValueError("Invalid screen scale")
     for line in lines:
         if b"usb_c" in line:
             raise ValueError("Unexpected USB sample marker")
@@ -157,6 +171,25 @@ def control_detail(rows):
         return point[step]+(" 后" if point[step][-1].isdigit() else "后")
     through=after(last) if last else point[0]
     return f"固件回显通过 {passed}/{total}。{through}有回复，{after(miss)}首次未确认。"
+
+
+def band_detail(rows,bss):
+    """Only show counts consistent with this frame's completed scan."""
+    summary=[]
+    for line in rows:
+        if line.startswith(b"rx_fill scan_pt=0 "):
+            summary=[]
+        if line.startswith(b"rx_fill bands "):
+            summary.append(line)
+    if len(summary)!=1 or not 0<=bss<=48:
+        return ""
+    m=re.fullmatch(rb"rx_fill bands count=(\d{1,2}) b24=(\d{1,2}) b5=(\d{1,2}) other=(\d{1,2})",summary[0])
+    if not m:
+        return ""
+    count,b24,b5,other=map(int,m.groups())
+    if count!=bss or b24+b5+other!=count:
+        return ""
+    return f"2.4 GHz {b24} 个，5 GHz {b5} 个"+(f"，频段未确认 {other} 个。" if other else "。")
 
 
 def scan_end(rows):
@@ -275,6 +308,11 @@ def wifi_info(body):
             "已退出 D0","已尝试恢复")) if flags & (1<<bit)]
         info+="\n驱动记录 "+("、".join(reached) if reached else "暂未读到")
         info+=f"。确认到复位 {ms} 毫秒。" if ms else "。没有有效的确认到复位间隔。"
+    if m.re is C11:
+        for line in body.splitlines()[3:5]:
+            if text:=display_text(line):
+                info+="\n"+text
+                break
     for row in body.splitlines()[3:4]:
         app="Q3" if m.re is C6 else "Q4"
         q=(Q4 if app=="Q4" else Q3).fullmatch(row)
@@ -290,6 +328,8 @@ def wifi_info(body):
             end=scan_end(rows)
             if end:
                 info+="\n"+end
+                if state==1 and (counts:=band_detail(rows,bss)):
+                    info+="\n"+counts
             elif state in (2,4):
                 for detail in (control_detail(rows),scan_detail(rows)):
                     if detail:info+="\n"+detail

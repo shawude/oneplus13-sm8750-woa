@@ -48,6 +48,16 @@ class Details(unittest.TestCase):
             self.assertFalse(h.control_detail([b"rx_fill path tried=4 passed=3 "+invalid]))
         self.assertFalse(h.control_detail([path.replace(b"passed=3",b"passed=0")]))
 
+    def test_bands(self):
+        bands=b"rx_fill bands count=4 b24=3 b5=1 other=0"
+        self.assertEqual(h.band_detail([bands],4),"2.4 GHz 3 个，5 GHz 1 个。")
+        self.assertFalse(h.band_detail([bands],3))
+        self.assertFalse(h.band_detail([bands,bands],4))
+        self.assertFalse(h.band_detail([bands.replace(b"b24=3",b"b24=4")],4))
+        self.assertFalse(h.band_detail([bands+b" unrelated"],4))
+        self.assertTrue(h.band_detail([bands,b"rx_fill scan_pt=0 rc=0",bands],4))
+        self.assertFalse(h.band_detail([bands,b"rx_fill scan_pt=0 rc=0"],4))
+
     def test_scan_end(self):
         end=b"rx_fill scan_end ok=1 start=1 done=1 reason=0 late=0 visits=20 exits=17 mgmt=23"
         self.assertIn("固件已确认本次扫描正常结束",h.scan_end([end]))

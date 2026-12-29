@@ -433,6 +433,10 @@ static DWORD lastProgress, confirmDelay;
 #define OP13_PROTOCOL "usb_c8"
 #define OP13_RETRY_TEST ""
 #endif
+#ifdef OP13_DISPLAY250
+static UINT systemDpi,windowDpi;
+static int reportedScale;
+#endif
 static WifiSnapshot currentWifi;
 static char wifiSys[65];
 static bool wifiService;
@@ -458,6 +462,10 @@ static void packet(const char *s,DWORD round,DWORD echo,DWORD speed,DWORD events
         n+=wsprintfA((char*)tx+n,"wifi_q4 source=%u state=%u win32=%u stage=%u scans=%u bss=%d err=%d\n",
                      q.source,q.state,q.win32,q.stage,q.scans,q.count,q.error);
     }
+#ifdef OP13_DISPLAY250
+    if (systemDpi && windowDpi && reportedScale > 0)
+        n+=wsprintfA((char*)tx+n,"display dpi=%u window=%u ui=%d\n",systemDpi,windowDpi,reportedScale);
+#endif
     // Scan to the end even when early repeated records would fill a frame.
     // Keep the last complete record per status key, then the HTT timeline.
     static const char *keys[]={"[wifi] stat stage=","[wifi] scan_done ","[wifi] stage4_scan ",
@@ -946,6 +954,12 @@ static DWORD selfTest(){
     if(lstrcmpA((char*)tx,"OP13-LINK/1\nDEVICE: OP13 WinPE ARM64\n" OP13_PROTOCOL " round=0 echo=00000000 speed=2 events=134 sys=unknown running=0" OP13_RETRY_TEST "\n[wifi] stat stage=6 more\nhtt_probe 1_refill160: rc=0 cr=2 hp=56 tp=56\nEND\n"))return 4;
     packet("[wifi] stat stage=",1,0xfe15,2,134);
     if(lstrcmpA((char*)tx,"OP13-LINK/1\nDEVICE: OP13 WinPE ARM64\n" OP13_PROTOCOL " round=1 echo=0000FE15 speed=2 events=134 sys=unknown running=0" OP13_RETRY_TEST "\nEND\n"))return 5;
+#ifdef OP13_DISPLAY250
+    systemDpi=240;windowDpi=240;reportedScale=250;
+    packet("",0,0,3,134);
+    if(lstrcmpA((char*)tx,"OP13-LINK/1\nDEVICE: OP13 WinPE ARM64\n" OP13_PROTOCOL " round=0 echo=00000000 speed=3 events=134 sys=unknown running=0" OP13_RETRY_TEST "\ndisplay dpi=240 window=240 ui=250\nEND\n"))return 102;
+    systemDpi=windowDpi=reportedScale=0;
+#endif
     memcpy(ack,response,sizeof(response));
     if(!goodAck(11)||goodAck(10)||goodAck(12))return 6;
     ack[0]='1'; if(goodAck(11))return 7;
@@ -1126,7 +1140,11 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
 static int gui(){
     SetProcessDPIAware();
     int sw=GetSystemMetrics(SM_CXSCREEN),sh=GetSystemMetrics(SM_CYSCREEN);
+#ifdef OP13_DISPLAY250
+    scale=250;
+#else
     scale=sh*100/580;if(scale>230)scale=230;if(scale<100)scale=100;
+#endif
     if(px(650)>sw-24)scale=(sw-24)*100/650;
     if(px(400)>sh-62)scale=(sh-62)*100/400;
     background=CreateSolidBrush(RGB(247,249,252));largeFont=font(29,FW_BOLD);
@@ -1139,6 +1157,11 @@ static int gui(){
     int w=r.right-r.left,h=r.bottom-r.top;
     frame=CreateWindowExW(0,c.lpszClassName,title,style,(sw-w)/2,(sh-h)/2,w,h,nullptr,nullptr,app,nullptr);
     if(!frame)return 2;
+#ifdef OP13_DISPLAY250
+    systemDpi=GetDpiForSystem();
+    windowDpi=GetDpiForWindow(frame);
+    reportedScale=scale;
+#endif
     badge=label(L"ONEPLUS 13   /   " APP_TAG L"    ·    仅本次 WinPE    ·    X: 内存盘",22,31,smallFont);
     phase=label(L"准备向电脑发送报告",61,49,largeFont);
     body=label(L"确认触屏可用，点「切换到直连模式」。\r\n只用数据线时，无需扩展坞。\r\n已接外设时，先弹出 U 盘，再拔掉扩展坞。",121,102,bodyFont);

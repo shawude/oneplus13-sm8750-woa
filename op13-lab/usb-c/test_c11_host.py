@@ -17,6 +17,24 @@ def sample(n=0,nonce=b"00000000",suffix=b"watch=543 delay=3540"):
     return blob.replace(b"\nwifi_q4 ",b" "+suffix+b"\nwifi_q4 ",1).ljust(h.REPORT_LEN,b"\0")
 
 class Host11(unittest.TestCase):
+    def test_display_report(self):
+        line=b"display dpi=240 window=240 ui=250\n"
+        def add(raw,record):
+            body=raw.rstrip(b"\0")
+            lines=body.splitlines(keepends=True)
+            self.assertTrue(lines[3].startswith(b"wifi_q4 "))
+            return b"".join(lines[:4]+[record]+lines[4:]).ljust(h.REPORT_LEN,b"\0")
+        info=h.wifi_info(h.parse(add(sample(),line)))
+        self.assertIn("系统缩放 250%",info)
+        self.assertIn("窗口 240 DPI",info)
+        self.assertIn("USB 界面 250%",info)
+        self.assertIn("系统缩放 100%",h.wifi_info(h.parse(add(sample(),line.replace(b"dpi=240",b"dpi=96")))))
+        self.assertNotIn("系统缩放",h.wifi_info(h.parse(sample())))
+        for bad in (line+line,line.replace(b"ui=250",b"ui=0"),line.replace(b"dpi=240",b"dpi=99x"),
+                    line.replace(b"window=240",b"window=999"),line.rstrip()+b" private\n"):
+            self.assertRaises(ValueError,h.parse,add(sample(),bad))
+        self.assertRaises(ValueError,h.parse,add(c10(),line))
+
     def test_delivery(self):
         with tempfile.TemporaryDirectory() as d,patch.object(h.secrets,"randbelow",return_value=0xabcdef00),redirect_stdout(io.StringIO()) as log:
             p=Phone(sample(),sample(1,b"ABCDEF01"))
