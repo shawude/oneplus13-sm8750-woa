@@ -101,6 +101,10 @@ PROFILES = {
         "2457fad9494e19a0aafff6a5dfed699614aa0601f50cc186eeaae08b10c20a9d",
         "cfebbfb270325a14ddf29f505cc8653d4400df97a4d12947e4816014a7698c8e",
         "被动监听并核对固件缓冲区回收", stock=True),
+    "Q27": Profile("dualrx",
+        "c21602699658c08e89953a7aa9c0e08dd62ac353bcf4d0c37fc2223e39afd2cc",
+        "40fef1558d9ed49c3655d7d371ad6e28ff7cb4ced46b2d8c8c9fdfdb7a420a24",
+        "双频被动扫描并核对固件结束事件", stock=True),
 }
 BY_DRIVER = {row.driver:tag for tag,row in PROFILES.items()}
 if len(BY_DRIVER)!=len(PROFILES):

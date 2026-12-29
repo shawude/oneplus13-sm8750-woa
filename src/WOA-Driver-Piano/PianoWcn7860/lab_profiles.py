@@ -7,7 +7,7 @@ from pathlib import Path
 import difflib
 import re
 
-PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5", "fwreturn")
+PROFILES = ("baseline", "trace", "aligned", "quiet", "polled", "ordered", "paired", "windowed", "credit", "scanfill", "modeack", "wrppage", "scanrings", "scanfull", "compact", "postlast", "pjzstock", "ce2room", "ringack", "eachring", "supply", "reverse", "destfirst", "primed", "macorder", "upper5", "fwreturn", "dualrx")
 
 
 def replace(text, old, new, count=1):
@@ -1468,6 +1468,143 @@ def mac_slot_counts(text):
 		}''')
 
 
+DUAL_ALLOWED = r'''/* Bits 0..10 for 2.4 GHz, 11..14 and 15..19 for non-DFS 5 GHz.
+ * The board's enabled-channel list is always the outer constraint. */
+static u32 op13_channel_mask(u32 f)
+{
+	if (f >= 2412 && f <= 2462 && !((f - 2412) % 5))
+		return 1U << ((f - 2412) / 5);
+	if (f >= 5180 && f <= 5240 && !((f - 5180) % 20))
+		return 1U << (11 + (f - 5180) / 20);
+	if (f >= 5745 && f <= 5825 && !((f - 5745) % 20))
+		return 1U << (15 + (f - 5745) / 20);
+	return 0;
+}
+
+'''
+
+
+def dual_scan(text):
+    """Reuse the passive policy, permit only enabled channels on both bands."""
+    text=upper_scan(text)
+    text=replace(text,"static int op13_upper_channels(",DUAL_ALLOWED+"static int op13_dual_channels(")
+    text=replace(text,"op13_upper_channels(arg, chan_list, n_channels)","op13_dual_channels(arg, chan_list, n_channels)")
+    text=replace(text,"rx_fill passive mac=1 enabled=","rx_fill passive dual=1 enabled=")
+    a=text.index("\t\tif (!ch || ch->band != NL80211_BAND_5GHZ ||",text.index("static int op13_dual_channels("))
+    b=text.index("\t\tif (!(available & bit))",a)
+    text=text[:a]+r'''		if (!ch || (ch->flags & (IEEE80211_CHAN_DISABLED | IEEE80211_CHAN_RADAR)))
+			continue;
+		u32 freq = ch->center_freq;
+		u32 bit = op13_channel_mask(freq);
+		if (!bit || ch->band != (freq < 3000 ? NL80211_BAND_2GHZ : NL80211_BAND_5GHZ))
+			continue;
+'''+text[b:]
+    marker="\tieee80211_scan_completed(ah->hw, info);"
+    return replace(text,marker,r'''	if (ar->ab->id.device == 0x110e && info) {
+		extern bool op13_scan_finished(struct ath12k_base *, bool);
+		if (!op13_scan_finished(ar->ab, info->aborted))
+			info->aborted = true;
+	}
+''' + marker)
+
+
+def dual_setup(text):
+    marker="\top13_rings = OP13_BUSY;"
+    return replace(text,marker,r'''	if (!ab->hw_params->rx_mac_buf_ring ||
+	    ab->hw_params->num_rxdma_per_pdev != 2 ||
+	    ath12k_ab_to_dp(ab)->rx_mac_buf_ring[0].ring_id != 161 ||
+	    ath12k_ab_to_dp(ab)->rx_mac_buf_ring[1].ring_id != 169)
+		return -EINVAL;
+''' + marker)
+
+
+def dual_wire(text):
+    text=upper_scan_wire(text)
+    start=text.index("int ath12k_wmi_send_scan_start_cmd(")
+    a=text.index("\t\t    !arg->num_chan || arg->num_chan > 5",start)
+    b=text.index("\n\t}\n",a)
+    text=text[:a]+r'''		    !arg->num_chan || arg->num_chan > 20 || !arg->chan_list)
+			return -EINVAL;
+		u32 seen = 0;
+		for (i = 0; i < arg->num_chan; ++i) {
+			u32 bit = op13_channel_mask(arg->chan_list[i]);
+			if (!bit || (seen & bit))
+				return -EINVAL;
+			seen |= bit;
+		}
+		op13_track = (struct op13_scan_track){
+			.owner = ar->ab, .scan = arg->scan_id, .request = arg->scan_req_id,
+			.vdev = arg->vdev_id, .channels = seen, .reason = ~0U
+		};'''+text[b:]
+    text=text[:start]+DUAL_ALLOWED+r'''/* The WinPE bench owns one scan at a time. A driver cleanup callback
+ * alone is insufficient evidence of completion. Match all three IDs. */
+static struct op13_scan_track {
+	struct ath12k_base *owner;
+	u32 scan, request, vdev, channels, visited, left, started, done, reason, unmatched, failed;
+} op13_track;
+
+static void op13_track_scan(struct ath12k_base *ab, const struct wmi_scan_event *ev)
+{
+	struct op13_scan_track *s = &op13_track;
+	if (!ab || s->owner != ab)
+		return;
+	if (s->scan != le32_to_cpu(ev->scan_id) || s->request != le32_to_cpu(ev->scan_req_id) ||
+	    s->vdev != le32_to_cpu(ev->vdev_id)) {
+		s->unmatched++;
+		return;
+	}
+	u32 kind = le32_to_cpu(ev->event_type);
+	if (kind == WMI_SCAN_EVENT_STARTED) {
+		s->started++;
+	} else if (kind == WMI_SCAN_EVENT_COMPLETED) {
+		if (s->started != 1)
+			s->failed = 1;
+		s->done++;
+		s->reason = le32_to_cpu(ev->reason);
+	} else if (kind == WMI_SCAN_EVENT_FOREIGN_CHAN || kind == WMI_SCAN_EVENT_FOREIGN_CHAN_EXIT) {
+		if (s->started == 1 && !s->done) {
+			u32 bit = op13_channel_mask(le32_to_cpu(ev->channel_freq)) & s->channels;
+			if (kind == WMI_SCAN_EVENT_FOREIGN_CHAN)
+				s->visited |= bit;
+			else
+				s->left |= bit;
+		}
+	} else if (kind == WMI_SCAN_EVENT_DEQUEUED || kind == WMI_SCAN_EVENT_START_FAILED) {
+		s->failed = 1;
+	}
+}
+
+'''+text[start:]
+    marker="\t++op13_evt.mapped;"
+    text=replace(text, marker,"\top13_track_scan(ab, &scan_ev);\n"+marker)
+    marker="} op13_evt;"
+    return replace(text,marker,marker+r'''
+
+static u32 op13_bit_count(u32 value)
+{
+	u32 n = 0;
+	while (value) {
+		value &= value - 1;
+		n++;
+	}
+	return n;
+}
+
+bool op13_scan_finished(struct ath12k_base *ab, bool aborted)
+{
+	struct op13_scan_track *s = &op13_track;
+	if (!ab || s->owner != ab)
+		return false;
+	bool ok = !aborted && !s->failed && s->started == 1 && s->done == 1 &&
+		  s->reason == WMI_SCAN_REASON_COMPLETED;
+	ath12k_info(ab, "rx_fill scan_end ok=%u start=%u done=%u reason=%u late=%u visits=%u exits=%u mgmt=%u\n",
+		    (u32)ok, s->started, s->done, s->reason, s->unmatched,
+		    op13_bit_count(s->visited), op13_bit_count(s->left), op13_evt.mgmt);
+	s->owner = NULL;
+	return ok;
+}''')
+
+
 def stage(root, out, profile):
     if profile == "baseline":
         return {}
@@ -1492,7 +1629,8 @@ def stage(root, out, profile):
                                         f.relative_to(root).as_posix(), "generated/"+dst.name))
     ath = root / "Ath12kWifi"
     src = ath / "out_win" / "ath12k-src"
-    fwreturn = profile == "fwreturn"
+    dualrx = profile == "dualrx"
+    fwreturn = dualrx or profile == "fwreturn"
     upper5 = fwreturn or profile == "upper5"
     macorder = upper5 or profile == "macorder"
     primed = macorder or profile == "primed"
@@ -1522,13 +1660,14 @@ def stage(root, out, profile):
         return paired_board(traced) if paired else traced
     edit(root / "PianoWcn7860.cpp", board)
     if macorder:
-        edit(src / "wifi7" / "dp_rx.c", lambda s: upper_filter_source(first_filter_error(s)) if upper5 else first_filter_error(s))
+        edit(src / "wifi7" / "dp_rx.c", lambda s: upper_filter_source(first_filter_error(s)) if upper5 and not dualrx else first_filter_error(s))
     if wrppage:
         edit(src / "hal.c", lambda s: fw_return(page_wrp(s)) if fwreturn else page_wrp(s))
     if delayed:
         def mac(s):
             result = scan_progress(s) if scanfull else call_scan_rings(s) if scanrings else scan_refill(s)
             if postlast: result = observe_start(result)
+            if dualrx: return dual_scan(result)
             return upper_scan(result) if upper5 else result
         edit(src / "mac.c", mac)
     if ce2room:
@@ -1542,7 +1681,8 @@ def stage(root, out, profile):
             if ringack: result = wmi_echo(result)
             if eachring: result = trace_control_steps(result)
             if macorder: result = mac_cursors(result)
-            if upper5: result = upper_scan_wire(result)
+            if dualrx: result = dual_wire(result)
+            elif upper5: result = upper_scan_wire(result)
             return mac_slot_counts(result) if fwreturn else result
         edit(src / "wmi.c", wmi)
     if ordered:
@@ -1578,6 +1718,7 @@ def stage(root, out, profile):
         if reverse and not macorder: traced = second_mac_first(traced)
         if destfirst: traced = prepare_status_first(traced)
         if primed: traced = prefill_supply(traced)
+        if dualrx: return dual_setup(traced)
         return upper_setup_source(traced) if upper5 else traced
     edit(src / "dp_rx.c", rx)
     if aligned:
